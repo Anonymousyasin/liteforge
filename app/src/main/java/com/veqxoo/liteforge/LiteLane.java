@@ -64,7 +64,7 @@ public final class LiteLane {
 
     private static final String FORM_READY_JS =
             "(function(){var e=document.querySelector('input[autocomplete=\"given-name\"]');"
-                    + "return (e&&document.readyState==='complete')?'1':'0';})()";
+                    + "return (e&&document.readyState!=='loading')?'1':'0';})()";
 
     private static final String RESEND_CODE_JS =
             "(function(){"
@@ -408,10 +408,7 @@ public final class LiteLane {
         settings.setSupportMultipleWindows(false);
         settings.setUserAgentString(DESKTOP_UAS[Math.abs(lane) % DESKTOP_UAS.length]);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
-        // The signup form is text/JS only; skipping image and media fetches shaves
-        // seconds off every page. Checkpoint captchas re-enable images on demand.
-        settings.setLoadsImagesAutomatically(false);
-        settings.setBlockNetworkImage(true);
+        settings.setLoadsImagesAutomatically(true);
         settings.setMediaPlaybackRequiresUserGesture(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
 
@@ -1063,13 +1060,6 @@ public final class LiteLane {
         confirmAt = System.currentTimeMillis();
         resendAt = confirmAt + 18000L;
         resendCount = 0;
-        String url = web != null && web.getUrl() != null ? web.getUrl().toLowerCase(Locale.ROOT) : "";
-        if (url.contains("checkpoint") && web != null) {
-            WebSettings settings = web.getSettings();
-            settings.setLoadsImagesAutomatically(true);
-            settings.setBlockNetworkImage(false);
-            log("checkpoint · images on");
-        }
         stage("confirm page");
         NativeEngine.laneEvent(lane, EV_CONFIRM, "");
         log("confirmation page reached · waiting for otp");

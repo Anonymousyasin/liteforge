@@ -431,7 +431,7 @@ std::vector<std::string> domainsFrom(const std::string& body) {
 std::mutex g_mailGateMutex;
 std::condition_variable g_mailGateCv;
 int g_mailActive = 0;
-const int MAIL_PARALLEL = 3;
+const int MAIL_PARALLEL = 4;
 
 // Caps concurrent mailbox creations so lanes actually overlap without
 // tripping mail.tm's per-IP rate limit into a storm.
