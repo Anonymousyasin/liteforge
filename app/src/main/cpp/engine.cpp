@@ -37,6 +37,7 @@ jmethodID g_log = nullptr;
 jmethodID g_stage = nullptr;
 jmethodID g_account = nullptr;
 jmethodID g_finished = nullptr;
+jmethodID g_saveLane = nullptr;
 
 std::atomic<bool> g_running{false};
 std::atomic<int> g_activeWorkers{0};
@@ -387,6 +388,14 @@ void callFinished() {
     EnvGuard guard;
     if (!guard.ok()) return;
     guard.env->CallStaticVoidMethod(g_bridge, g_finished);
+    if (guard.env->ExceptionCheck()) guard.env->ExceptionClear();
+}
+
+void callSaveLane(int lane) {
+    if (g_bridge == nullptr || g_saveLane == nullptr) return;
+    EnvGuard guard;
+    if (!guard.ok()) return;
+    guard.env->CallStaticVoidMethod(g_bridge, g_saveLane, lane);
     if (guard.env->ExceptionCheck()) guard.env->ExceptionClear();
 }
 
@@ -896,19 +905,33 @@ void workerLoop(int index) {
             continue;
         }
         callLog(lane, "inbox " + mailbox.email + " · token ready");
-        callStage(lane, "opening");
-        callSpawn(lane, identity, mailbox.email);
 
         int type = 0;
         std::string data;
-        bool got = waitEvent(lane, {3, 4}, 210000, &type, &data);
+        bool got = false;
+        for (int spawnTry = 1; spawnTry <= 3 && g_running.load() && !got; spawnTry++) {
+            callStage(lane, spawnTry == 1 ? "opening" : "reopening");
+            if (spawnTry > 1) {
+                auto st = laneState(lane);
+                if (st != nullptr) {
+                    std::lock_guard<std::mutex> lock(st->mutex);
+                    st->queue.clear();
+                }
+                callLog(lane, "fresh webview · try " + std::to_string(spawnTry));
+            }
+            callSpawn(lane, identity, mailbox.email);
+            type = 0;
+            data.clear();
+            got = waitEvent(lane, {3, 4}, 210000, &type, &data);
+            if (got && type == 7) got = false;
+            if (!got && g_running.load()) {
+                callStopLane(lane);
+                sleepInterruptible(500);
+            }
+        }
         if (!got) {
             if (g_running.load()) failLane(lane, "lane timed out");
             callStopLane(lane);
-            unregisterLane(lane);
-            continue;
-        }
-        if (type == 7) {
             unregisterLane(lane);
             continue;
         }
@@ -927,7 +950,18 @@ void workerLoop(int index) {
             callLog(lane, "confirmation page · polling mailbox");
             std::string code = pollCode(mailbox, g_otpSeconds);
             if (code.empty()) {
-                failLane(lane, "no otp in " + std::to_string(g_otpSeconds) + "s");
+                callLog(lane, "no otp · saving session as unconfirmed");
+                callSaveLane(lane);
+                int saveType = 0;
+                std::string saveData;
+                if (waitEvent(lane, {5, 6}, 20000, &saveType, &saveData)) {
+                    size_t split = saveData.find('|');
+                    std::string suid = split == std::string::npos ? saveData : saveData.substr(0, split);
+                    std::string scookies = split == std::string::npos ? "" : saveData.substr(split + 1);
+                    if (!suid.empty()) {
+                        recordAccount(lane, identity, mailbox, suid, "unconfirmed", scookies);
+                    }
+                }
                 callStopLane(lane);
                 unregisterLane(lane);
                 continue;
@@ -994,6 +1028,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
     g_stage = env->GetStaticMethodID(g_bridge, "stage", "(ILjava/lang/String;)V");
     g_account = env->GetStaticMethodID(g_bridge, "account", "(Ljava/lang/String;)V");
     g_finished = env->GetStaticMethodID(g_bridge, "finished", "()V");
+    g_saveLane = env->GetStaticMethodID(g_bridge, "saveLane", "(I)V");
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
         LOGI("bridge method lookup failed");

@@ -459,6 +459,11 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         if (liteLane != null) liteLane.enterCode(code);
     }
 
+    public void saveLane(int lane) {
+        LiteLane liteLane = lanes.get(lane);
+        if (liteLane != null) liteLane.forceSave();
+    }
+
     public void updateLaneStage(int lane, String stage, String email) {
         if (email != null) laneEmails.put(lane, email);
         LaneRow row = laneRows.get(lane);

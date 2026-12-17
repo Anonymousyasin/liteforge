@@ -488,6 +488,17 @@ public final class LiteLane {
         schedule(150);
     }
 
+    public void forceSave() {
+        if (destroyed || state == S_DONE) return;
+        String current = readUid();
+        if (current.isEmpty()) current = uid;
+        if (current.isEmpty()) {
+            fail("no otp · no session");
+            return;
+        }
+        land(current, EV_UNCONFIRMED, "unconfirmed");
+    }
+
     public void destroy() {
         if (destroyed) return;
         destroyed = true;
@@ -603,15 +614,19 @@ public final class LiteLane {
             if (!(firstOk && lastOk && emailOk && passwordOk)) {
                 if (!firstOk && !lastOk && !emailOk && !passwordOk) {
                     fillEmpty++;
-                    if (fillEmpty >= 6 && blankReloads < 2) {
-                        blankReloads++;
-                        fillEmpty = 0;
-                        fillTries = 0;
-                        log("form blank · reloading");
-                        stage("opening");
-                        state = S_LOADING;
-                        if (web != null) web.loadUrl(REG_URL);
-                        schedule(1600);
+                    if (fillEmpty >= 3) {
+                        if (blankReloads < 1) {
+                            blankReloads++;
+                            fillEmpty = 0;
+                            fillTries = 0;
+                            log("form blank · reloading");
+                            stage("opening");
+                            state = S_LOADING;
+                            if (web != null) web.loadUrl(REG_URL);
+                            schedule(1200);
+                        } else {
+                            fail("form stayed blank");
+                        }
                         return;
                     }
                 } else {
@@ -664,15 +679,19 @@ public final class LiteLane {
             }
             if (!firstOk && !lastOk && !emailOk && !passwordOk) {
                 emptyChecks++;
-                if (emptyChecks >= 4 && blankReloads < 2) {
-                    blankReloads++;
-                    emptyChecks = 0;
-                    fillTries = 0;
-                    log("form blank · reloading");
-                    stage("opening");
-                    state = S_LOADING;
-                    if (web != null) web.loadUrl(REG_URL);
-                    schedule(1600);
+                if (emptyChecks >= 3) {
+                    if (blankReloads < 1) {
+                        blankReloads++;
+                        emptyChecks = 0;
+                        fillTries = 0;
+                        log("form blank · reloading");
+                        stage("opening");
+                        state = S_LOADING;
+                        if (web != null) web.loadUrl(REG_URL);
+                        schedule(1200);
+                    } else {
+                        fail("form stayed blank");
+                    }
                     return;
                 }
             }

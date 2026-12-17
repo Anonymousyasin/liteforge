@@ -107,4 +107,10 @@ public final class EngineBridge {
         if (activity == null) return;
         activity.runOnUiThread(activity::engineFinished);
     }
+
+    public static void saveLane(int lane) {
+        MainActivity activity = MainActivity.INSTANCE;
+        if (activity == null) return;
+        activity.runOnUiThread(() -> activity.saveLane(lane));
+    }
 }
