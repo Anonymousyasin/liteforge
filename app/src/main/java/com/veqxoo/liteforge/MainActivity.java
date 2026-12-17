@@ -28,6 +28,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.ViewFlipper;
@@ -55,10 +56,17 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
     private static final String PREFS = "liteforge";
     private static final int MAX_LOG_LINES = 600;
 
+    public static boolean enrollTwoFactor() {
+        MainActivity activity = INSTANCE;
+        if (activity == null || activity.prefs == null) return true;
+        return activity.prefs.getBoolean("enroll2fa", true);
+    }
+
     private EditText workersInput;
     private EditText targetInput;
     private EditText otpInput;
     private EditText passwordInput;
+    private Switch enrollSwitch;
     private TextView statusText;
     private View statusDot;
     private View statusChip;
@@ -121,6 +129,9 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         workersInput.setText(String.valueOf(prefs.getInt("workers", 1)));
         targetInput.setText(String.valueOf(prefs.getInt("target", 10)));
         otpInput.setText(String.valueOf(prefs.getInt("otp", 240)));
+        enrollSwitch.setChecked(prefs.getBoolean("enroll2fa", true));
+        enrollSwitch.setOnCheckedChangeListener((button, checked) ->
+                prefs.edit().putBoolean("enroll2fa", checked).apply());
         ensureStorageAccess();
 
         startBtn.setOnClickListener(v -> startRun());
@@ -145,6 +156,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         targetInput = findViewById(R.id.targetInput);
         otpInput = findViewById(R.id.otpInput);
         passwordInput = findViewById(R.id.passwordInput);
+        enrollSwitch = findViewById(R.id.enrollSwitch);
         statusText = findViewById(R.id.statusText);
         statusDot = findViewById(R.id.statusDot);
         statusChip = findViewById(R.id.statusChip);

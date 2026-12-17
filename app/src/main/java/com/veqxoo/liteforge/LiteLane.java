@@ -51,6 +51,10 @@ public final class LiteLane {
     private static final int S_CODE_WAIT = 9;
     private static final int S_DONE = 10;
     private static final int S_TEXT_CHECK = 11;
+    private static final int S_ENROLL = 12;
+
+    private static final String ACCOUNTS_CENTER_URL =
+            "https://accountscenter.facebook.com/password_and_security/two_factor";
 
     private static final String[] COMBO_LABELS = {
             "Select day", "Select month", "Select year", "Gender"
@@ -315,6 +319,94 @@ public final class LiteLane {
                     + "return 'ok';"
                     + "})(CODE)";
 
+    // Reads the accounts center two-factor page: what inputs/links it shows, FB's
+    // authenticator setup key when revealed, and whether enrollment already landed.
+    private static final String ENROLL_SCAN_JS =
+            "(function(){"
+                    + "var vis=function(e){return !!e&&!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);};"
+                    + "var norm=function(t){return String(t||'').replace(/\\s+/g,' ').trim();};"
+                    + "var body=document.body?(document.body.innerText||document.body.textContent||''):'';"
+                    + "var lb=body.toLowerCase();"
+                    + "var href=location.href;"
+                    + "var lh=href.toLowerCase();"
+                    + "var out={url:href,title:document.title,checkpoint:lh.indexOf('checkpoint')>=0,password:false,code:false,key:'',success:false,error:'',app:false,add:false,manual:false,next:false};"
+                    + "out.password=[].slice.call(document.querySelectorAll('input[type=password]')).filter(vis).length>0;"
+                    + "var codeEls=[].slice.call(document.querySelectorAll('input[autocomplete=\"one-time-code\"],input[name*=\"code\" i],input[id*=\"code\" i],input[aria-label*=\"code\" i],input[placeholder*=\"code\" i]')).filter(vis);"
+                    + "var segs=[].slice.call(document.querySelectorAll('input')).filter(function(e){return vis(e)&&e.maxLength===1&&(!e.type||e.type==='tel'||e.type==='number'||e.type==='text');});"
+                    + "out.code=codeEls.length>0||segs.length>=4;"
+                    + "var exact=function(t){var s=norm(t);if(s.length<16||s.length>48)return '';if(!/^[A-Z2-7]{4}(?:[ \\t-][A-Z2-7]{4}){3,7}$/.test(s))return '';var k=s.replace(/[^A-Z2-7]/g,'');return (k.length>=16&&k.length<=32)?k:'';};"
+                    + "var loose=function(t){t=norm(t);if(!t||t.length>90)return '';var m=t.match(/\\b[A-Z2-7]{4}(?:[ -]?[A-Z2-7]{4}){3,7}\\b/);if(!m)return '';var k=m[0].replace(/[^A-Z2-7]/g,'');return (k.length>=16&&k.length<=32)?k:'';};"
+                    + "var ins=[].slice.call(document.querySelectorAll('input[readonly],input[disabled],textarea[readonly]')).filter(vis);"
+                    + "for(var i=0;i<ins.length&&!out.key;i++){out.key=exact(ins[i].value||'')||loose(ins[i].value||'');}"
+                    + "var els=[].slice.call(document.querySelectorAll('code,kbd,samp,pre,div,span,p,td,li,b,strong')).filter(function(e){return vis(e)&&e.children.length===0;});"
+                    + "for(var j=0;j<els.length&&!out.key;j++){out.key=exact(els[j].innerText||els[j].textContent||'');}"
+                    + "if(!out.key){for(var k=0;k<els.length&&!out.key;k++){out.key=loose(els[k].innerText||els[k].textContent||'');}}"
+                    + "if(!out.key){var ms=body.match(/\\b[A-Z2-7]{4}(?:[ -][A-Z2-7]{4}){3,7}\\b/g);if(ms){for(var q=0;q<ms.length;q++){var kk=ms[q].replace(/[^A-Z2-7]/g,'');if(kk.length>=16&&kk.length<=32){out.key=kk;break;}}}}"
+                    + "var cb=[].slice.call(document.querySelectorAll('button,[role=button],[role=link],a,span,input[type=button],input[type=submit],[tabindex]')).filter(function(e){return vis(e)&&norm(e.innerText||e.value||e.getAttribute('aria-label')||'').length<80;});"
+                    + "var lbl=function(e){return norm(e.innerText||e.value||e.getAttribute('aria-label')||'').toLowerCase();};"
+                    + "var any=function(re){return cb.some(function(e){return re.test(lbl(e));});};"
+                    + "out.app=any(/authentication app|authenticator app/)||/authentication app|authenticator app/.test(lb);"
+                    + "out.manual=any(/can'?t scan|enter (the )?key|enter.*manually|manual|set up without|trouble scanning|need help|another way/);"
+                    + "out.add=any(/^(add|set up|turn on|add another|enable|get started)$/);"
+                    + "out.next=any(/^(next|continue|done|finish|confirm|verify|save|turn on|got it|submit)$/);"
+                    + "var successRe=/two-factor authentication is (now )?(on|turned on|enabled|active)|authentication app (has been|is now|was|successfully) (added|connected|linked|turned on|enabled)|(successfully )?(added|set up|turned on|enabled) (an )?(authentication app|authenticator app)|you'?ve (added|set up|turned on|enabled)[^\\n]{0,60}(authentication app|two-factor|authenticator)|two-factor authentication (has been|is) (turned on|enabled|set up|added)|save your recovery codes|download recovery codes|copy recovery codes|two-factor authentication is complete/;"
+                    + "if(!out.checkpoint&&!/add (an )?(authentication|authenticator) app|set up (authentication|authenticator) app|choose how|select a security method|(authentication|authenticator) app is (off|not)/.test(lb)&&successRe.test(lb))out.success=true;"
+                    + "var errRe=/(?:code|pin)[^\\n]{0,30}(?:incorrect|invalid|wrong)|(?:incorrect|invalid|wrong)[^\\n]{0,20}(?:code|pin)|something went wrong[^\\n]{0,80}|try again later|we couldn'?t[^\\n]{0,80}|unable to (?:set|add|turn on|verify|confirm)[^\\n]{0,60}|an error occurred[^\\n]{0,60}/;"
+                    + "var em=lb.match(errRe);"
+                    + "if(em&&(out.code||out.password||out.key))out.error=norm(em[0]);"
+                    + "return JSON.stringify(out);"
+                    + "})()";
+
+    private static final String ENROLL_CLICK_JS =
+            "(function(kind){"
+                    + "var vis=function(e){return !!e&&!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);};"
+                    + "var norm=function(t){return String(t||'').replace(/\\s+/g,' ').trim();};"
+                    + "var low=function(t){return norm(t).toLowerCase();};"
+                    + "var tOf=function(e){return low(e.innerText||e.value||e.getAttribute('aria-label')||e.getAttribute('title')||'');};"
+                    + "var fire=function(e){if(!e)return false;try{e.scrollIntoView({block:'center'});}catch(x){}"
+                    + "try{['pointerdown','mousedown','pointerup','mouseup'].forEach(function(t){var C=t.indexOf('pointer')===0?PointerEvent:MouseEvent;e.dispatchEvent(new C(t,{bubbles:true,cancelable:true,view:window,button:0}));});}catch(x){}"
+                    + "try{e.click();}catch(x){}return true;};"
+                    + "var btns=[].slice.call(document.querySelectorAll('button,[role=button],[role=link],a,input[type=button],input[type=submit],span')).filter(function(e){return vis(e)&&!e.disabled;});"
+                    + "var clickBest=function(re,max){var best=null,bl=0;for(var i=0;i<btns.length;i++){var t=tOf(btns[i]);if(!t||t.length>max)continue;if(!re.test(t))continue;if(!best||t.length<bl){best=btns[i];bl=t.length;}}return best&&fire(best)?'ok':'missing';};"
+                    + "if(kind==='app'){"
+                    + "var row=null,rl=0;var all=[].slice.call(document.querySelectorAll('div,li,tr,section,a,button,[role=button],[role=link]')).filter(vis);"
+                    + "for(var i=0;i<all.length;i++){var t=low(all[i].innerText||all[i].getAttribute('aria-label')||'');if(!t||t.length>140)continue;if(!/authentication app|authenticator app/.test(t))continue;if(!row||t.length<rl){row=all[i];rl=t.length;}}"
+                    + "if(!row)return 'missing';"
+                    + "var cur=row;"
+                    + "for(var up=0;up<4&&cur;up++){var bs=[].slice.call(cur.querySelectorAll('button,[role=button],a,input[type=button],input[type=submit]')).filter(vis);"
+                    + "if(bs.length===1)return fire(bs[0])?'ok':'missing';"
+                    + "if(bs.length>1){var pick=bs.find(function(b){return /^(add|set up|turn on|enable|edit|manage|add another)$/.test(tOf(b));});return fire(pick||bs[bs.length-1])?'ok':'missing';}"
+                    + "cur=cur.parentElement;}"
+                    + "return fire(row)?'ok':'missing';}"
+                    + "if(kind==='manual')return clickBest(/can'?t scan|enter (the )?key|enter.*manually|manual|set up without|trouble scanning|need help|another way/,80);"
+                    + "if(kind==='add')return clickBest(/^(add|set up|turn on|add another|enable|get started)$/,24);"
+                    + "if(kind==='next')return clickBest(/^(next|continue|done|finish|confirm|verify|save|turn on|got it|submit)$/,24);"
+                    + "return 'missing';"
+                    + "})(KIND)";
+
+    private static final String ENROLL_FILL_PASSWORD_JS =
+            "(function(pw){"
+                    + "var vis=function(e){return !!e&&!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);};"
+                    + "var inputs=[].slice.call(document.querySelectorAll('input[type=password]')).filter(vis);"
+                    + "if(!inputs.length)return 'missing';"
+                    + "var el=inputs[0];"
+                    + "try{el.focus();}catch(e){}"
+                    + "try{el.setSelectionRange(0,String(el.value||'').length);}catch(e){}"
+                    + "try{el.select();}catch(e){}"
+                    + "var done=false;"
+                    + "try{done=document.execCommand('insertText',false,pw);}catch(e){}"
+                    + "if(!done||el.value!==pw){var d=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value');if(d&&d.set)d.set.call(el,pw);else el.value=pw;"
+                    + "try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:pw}));}catch(e){try{el.dispatchEvent(new Event('input',{bubbles:true}));}catch(e2){}}}"
+                    + "try{el.dispatchEvent(new Event('change',{bubbles:true}));}catch(e){}"
+                    + "try{el.blur();}catch(e){}"
+                    + "var ok=el.value===pw;"
+                    + "var btns=[].slice.call(document.querySelectorAll('button,[role=button],input[type=submit]')).filter(vis);"
+                    + "var btn=btns.find(function(b){var t=String((b.innerText||b.value||b.getAttribute('aria-label')||'')).replace(/\\s+/g,' ').trim().toLowerCase();return /^(continue|next|submit|confirm|verify|done|log ?in|enter)$/.test(t);});"
+                    + "if(btn){try{btn.click();}catch(e){}return ok?'ok':'typed';}"
+                    + "var f=el.form;if(f){try{if(typeof f.requestSubmit==='function')f.requestSubmit();else f.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));return ok?'ok':'typed';}catch(e){}}"
+                    + "return ok?'ok':'typed';"
+                    + "})(PW)";
+
     private final MainActivity activity;
     private final int lane;
     private final String first;
@@ -365,6 +457,17 @@ public final class LiteLane {
     private long codeAt;
     private String uid = "";
     private String cookieHeader = "";
+    private long enrollAt;
+    private String enrollUid = "";
+    private int enrollType;
+    private String enrollLabel = "";
+    private String enrollKey = "";
+    private int enrollRounds;
+    private int enrollCodeTries;
+    private boolean enrollCodeSent;
+    private boolean enrollAppClicked;
+    private long enrollClickAt;
+    private long enrollPasswordAt;
 
     public LiteLane(MainActivity activity, int lane, String first, String last,
                     String email, String password, String day, String month,
@@ -519,6 +622,9 @@ public final class LiteLane {
                 break;
             case S_TEXT_CHECK:
                 tickTextCheck();
+                break;
+            case S_ENROLL:
+                tickEnroll();
                 break;
             default:
                 break;
@@ -1081,7 +1187,7 @@ public final class LiteLane {
                     confirm = new JSONObject(value).optBoolean("confirm");
                 } catch (Throwable ignored) {}
                 if (!confirm) {
-                    land(currentUid, EV_CONFIRMED, "confirmed");
+                    beginEnroll(currentUid, EV_CONFIRMED, "confirmed");
                 } else if (System.currentTimeMillis() - codeAt > 40000L) {
                     fail("confirmation did not complete");
                 } else {
@@ -1117,7 +1223,7 @@ public final class LiteLane {
                 if (!confirm) {
                     String lateUid = readUid();
                     if (!lateUid.isEmpty()) {
-                        land(lateUid, EV_UNCONFIRMED, "unconfirmed");
+                        beginEnroll(lateUid, EV_UNCONFIRMED, "unconfirmed");
                     } else {
                         fail("confirmation did not complete");
                     }
@@ -1135,12 +1241,186 @@ public final class LiteLane {
         });
     }
 
+    private void beginEnroll(String uidValue, int type, String label) {
+        if (!MainActivity.enrollTwoFactor()) {
+            log("2fa · enrollment off");
+            land(uidValue, type, label, "");
+            return;
+        }
+        enrollUid = uidValue;
+        enrollType = type;
+        enrollLabel = label;
+        enrollKey = "";
+        enrollAt = System.currentTimeMillis();
+        enrollRounds = 0;
+        enrollCodeTries = 0;
+        enrollCodeSent = false;
+        enrollAppClicked = false;
+        enrollClickAt = 0L;
+        enrollPasswordAt = 0L;
+        stage("2fa enroll");
+        log("2fa · opening accounts center");
+        state = S_ENROLL;
+        if (web != null) web.loadUrl(ACCOUNTS_CENTER_URL);
+        schedule(2400);
+    }
+
+    private void tickEnroll() {
+        if (System.currentTimeMillis() - enrollAt > 90000L) {
+            enrollAbort("timeout");
+            return;
+        }
+        js(ENROLL_SCAN_JS, value -> {
+            if (destroyed || state != S_ENROLL) return;
+            JSONObject st;
+            try {
+                st = new JSONObject(value == null ? "{}" : value);
+            } catch (Throwable error) {
+                schedule(900);
+                return;
+            }
+            long now = System.currentTimeMillis();
+            enrollRounds++;
+            if (st.optBoolean("checkpoint")) {
+                enrollAbort("checkpoint");
+                return;
+            }
+            String key = Totp.normalize(st.optString("key", ""));
+            if (Totp.plausible(key) && !key.equals(enrollKey)) {
+                enrollKey = key;
+                log("2fa · key " + key.substring(0, 4) + "… · " + key.length() + " chars");
+            }
+            String error = st.optString("error", "");
+            if (!error.isEmpty()) {
+                if (isCodeError(error)) {
+                    if (enrollCodeTries < 2 && Totp.plausible(enrollKey)) {
+                        enrollCodeSent = false;
+                        log("2fa · code rejected · next window");
+                        long wait = Totp.nextWindowAt(now) - now;
+                        schedule(Math.max(900L, wait));
+                    } else {
+                        enrollAbort("code rejected");
+                    }
+                    return;
+                }
+                enrollAbort(error.length() > 60 ? error.substring(0, 60) : error);
+                return;
+            }
+            if (st.optBoolean("success")) {
+                enrollDone();
+                return;
+            }
+            boolean codeField = st.optBoolean("code");
+            if (st.optBoolean("password")) {
+                if (now - enrollPasswordAt > 1800L) {
+                    enrollPasswordAt = now;
+                    log("2fa · password challenge");
+                    js(ENROLL_FILL_PASSWORD_JS.replace("PW", JSONObject.quote(password)), out -> {
+                        if (destroyed || state != S_ENROLL) return;
+                        schedule(1200);
+                    });
+                    return;
+                }
+                schedule(600);
+                return;
+            }
+            if (codeField) {
+                if (Totp.plausible(enrollKey)) {
+                    if (!enrollCodeSent) {
+                        String code = Totp.code(enrollKey, now);
+                        if (!code.isEmpty()) {
+                            enrollCodeSent = true;
+                            enrollCodeTries++;
+                            log("2fa · code " + code + " · entering");
+                            js(FILL_CODE_JS.replace("CODE", JSONObject.quote(code)), out -> {
+                                if (destroyed || state != S_ENROLL) return;
+                                schedule(1400);
+                            });
+                            return;
+                        }
+                    }
+                    schedule(900);
+                    return;
+                }
+                if (now - enrollClickAt > 1500L) {
+                    enrollClickAt = now;
+                    clickEnroll("manual");
+                    return;
+                }
+                schedule(800);
+                return;
+            }
+            if (now - enrollClickAt > 1500L) {
+                if (Totp.plausible(enrollKey) && st.optBoolean("next")) {
+                    enrollClickAt = now;
+                    clickEnroll("next");
+                    return;
+                }
+                if (st.optBoolean("manual") && !Totp.plausible(enrollKey)) {
+                    enrollClickAt = now;
+                    log("2fa · revealing setup key");
+                    clickEnroll("manual");
+                    return;
+                }
+                if (st.optBoolean("app") && !enrollAppClicked) {
+                    enrollClickAt = now;
+                    enrollAppClicked = true;
+                    log("2fa · opening authentication app");
+                    clickEnroll("app");
+                    return;
+                }
+                if (st.optBoolean("app") && enrollAppClicked && st.optBoolean("add")) {
+                    enrollClickAt = now;
+                    log("2fa · add authentication app");
+                    clickEnroll("add");
+                    return;
+                }
+            }
+            if (enrollRounds == 12 && enrollKey.isEmpty() && !enrollAppClicked) {
+                log("2fa · reloading accounts center");
+                enrollAppClicked = false;
+                if (web != null) web.loadUrl(ACCOUNTS_CENTER_URL);
+            }
+            schedule(900);
+        });
+    }
+
+    private void clickEnroll(String kind) {
+        js(ENROLL_CLICK_JS.replace("KIND", JSONObject.quote(kind)), value -> {
+            if (destroyed || state != S_ENROLL) return;
+            schedule("ok".equals(value) ? 1500 : 700);
+        });
+    }
+
+    private boolean isCodeError(String text) {
+        if (text == null) return false;
+        String e = text.toLowerCase(Locale.ROOT);
+        return e.contains("code") || e.contains("pin");
+    }
+
+    private void enrollDone() {
+        stage("2fa enrolled");
+        log("2fa · enrolled");
+        land(enrollUid, enrollType, enrollLabel, enrollKey);
+    }
+
+    private void enrollAbort(String reason) {
+        log("2fa · not enrolled · " + reason);
+        land(enrollUid, enrollType, enrollLabel, "");
+    }
+
     private void land(String uidValue, int type, String label) {
+        land(uidValue, type, label, null);
+    }
+
+    private void land(String uidValue, int type, String label, String twofaSecret) {
         uid = uidValue;
         cookieHeader = readCookies();
         stage(label);
         log(label + " · uid " + uidValue);
-        NativeEngine.laneEvent(lane, type, uidValue + "|" + cookieHeader);
+        String payload = uidValue + "|" + cookieHeader;
+        if (twofaSecret != null) payload += "|" + twofaSecret;
+        NativeEngine.laneEvent(lane, type, payload);
         state = S_DONE;
         if (listener != null) listener.onLaneFinished(lane);
     }

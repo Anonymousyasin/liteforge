@@ -75,7 +75,6 @@ struct Identity {
     std::string first;
     std::string last;
     std::string password;
-    std::string twofa;
     std::string gender;
     int day = 1;
     int month = 1;
@@ -224,34 +223,6 @@ std::string randomPassword(int length) {
     return out;
 }
 
-// RFC 4648 base32 secret (20 random bytes -> 32 chars, no padding), same layout fbforge uses.
-std::string randomTwofaSecret() {
-    static const char b32[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-    unsigned char bytes[20];
-    {
-        std::lock_guard<std::mutex> lock(g_rngMutex);
-        for (int i = 0; i < 20; i++) {
-            bytes[i] = static_cast<unsigned char>(g_rng() & 0xFF);
-        }
-    }
-    std::string secret;
-    secret.reserve(32);
-    int buffer = 0;
-    int bits = 0;
-    for (int i = 0; i < 20; i++) {
-        buffer = (buffer << 8) | bytes[i];
-        bits += 8;
-        while (bits >= 5) {
-            secret += b32[(buffer >> (bits - 5)) & 31];
-            bits -= 5;
-        }
-    }
-    if (bits > 0) {
-        secret += b32[(buffer << (5 - bits)) & 31];
-    }
-    return secret;
-}
-
 Identity makeIdentity() {
     Identity identity;
     bool female = rnd(2) == 0;
@@ -264,7 +235,6 @@ Identity makeIdentity() {
     }
     identity.last = LAST[rnd(static_cast<int>(sizeof(LAST) / sizeof(LAST[0])))];
     identity.password = randomPassword(14);
-    identity.twofa = randomTwofaSecret();
     identity.day = 1 + rnd(28);
     identity.month = 1 + rnd(12);
     identity.year = 1988 + rnd(17);
@@ -814,7 +784,7 @@ void failLane(int lane, const std::string& reason) {
 
 void recordAccount(int lane, const Identity& identity, const Mailbox& mailbox,
                    const std::string& uid, const std::string& status,
-                   const std::string& cookies) {
+                   const std::string& cookies, const std::string& twofa) {
     g_created.fetch_add(1);
     if (status == "confirmed") g_confirmed.fetch_add(1);
 
@@ -822,7 +792,7 @@ void recordAccount(int lane, const Identity& identity, const Mailbox& mailbox,
     json += "\"email\":\"" + jsonEscape(mailbox.email) + "\",";
     json += "\"password\":\"" + jsonEscape(identity.password) + "\",";
     json += "\"mailPassword\":\"" + jsonEscape(mailbox.password) + "\",";
-    json += "\"twofa\":\"" + jsonEscape(identity.twofa) + "\",";
+    json += "\"twofa\":\"" + jsonEscape(twofa) + "\",";
     json += "\"uid\":\"" + jsonEscape(uid) + "\",";
     json += "\"status\":\"" + jsonEscape(status) + "\",";
     json += "\"cookies\":\"" + jsonEscape(cookies) + "\",";
@@ -886,6 +856,7 @@ void workerLoop(int index) {
 
         std::string uid;
         std::string cookies;
+        std::string twofa;
         std::string status;
 
         if (type == 4) {
@@ -909,20 +880,36 @@ void workerLoop(int index) {
 
             int confirmType = 0;
             std::string confirmData;
-            bool confirmed = waitEvent(lane, {5, 6}, 130000, &confirmType, &confirmData);
+            bool confirmed = waitEvent(lane, {5, 6}, 160000, &confirmType, &confirmData);
             if (!confirmed) {
                 if (g_running.load()) failLane(lane, "confirmation timed out");
                 callStopLane(lane);
                 unregisterLane(lane);
                 continue;
             }
-            size_t split = confirmData.find('|');
-            uid = split == std::string::npos ? confirmData : confirmData.substr(0, split);
-            cookies = split == std::string::npos ? "" : confirmData.substr(split + 1);
+            // confirm payload: uid|cookies|enrolledTotpSecret (secret may be empty)
+            size_t first = confirmData.find('|');
+            if (first == std::string::npos) {
+                uid = confirmData;
+            } else {
+                size_t last = confirmData.rfind('|');
+                if (last == first) {
+                    uid = confirmData.substr(0, first);
+                    cookies = confirmData.substr(first + 1);
+                } else {
+                    uid = confirmData.substr(0, first);
+                    cookies = confirmData.substr(first + 1, last - first - 1);
+                    std::string raw = confirmData.substr(last + 1);
+                    for (char c : raw) {
+                        if ((c >= 'A' && c <= 'Z') || (c >= '2' && c <= '7')) twofa += c;
+                    }
+                    if (twofa.size() < 16 || twofa.size() > 40) twofa.clear();
+                }
+            }
             status = confirmType == 5 ? "confirmed" : "unconfirmed";
         }
 
-        recordAccount(lane, identity, mailbox, uid, status, cookies);
+        recordAccount(lane, identity, mailbox, uid, status, cookies, twofa);
         callStopLane(lane);
         unregisterLane(lane);
         sleepInterruptible(350);
