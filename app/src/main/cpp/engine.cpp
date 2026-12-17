@@ -1,0 +1,819 @@
+#include <jni.h>
+#include <android/log.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <deque>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <random>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+#define TAG "LiteForge"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+
+namespace {
+
+JavaVM* g_vm = nullptr;
+jclass g_bridge = nullptr;
+
+jmethodID g_http = nullptr;
+jmethodID g_spawn = nullptr;
+jmethodID g_stopLane = nullptr;
+jmethodID g_enterCode = nullptr;
+jmethodID g_log = nullptr;
+jmethodID g_stage = nullptr;
+jmethodID g_account = nullptr;
+jmethodID g_finished = nullptr;
+
+std::atomic<bool> g_running{false};
+std::atomic<int> g_activeWorkers{0};
+std::atomic<int> g_created{0};
+std::atomic<int> g_confirmed{0};
+std::atomic<int> g_failed{0};
+std::atomic<int> g_attempts{0};
+std::atomic<int> g_laneSeq{0};
+
+int g_workers = 1;
+int g_target = 10;
+int g_otpSeconds = 240;
+
+struct LaneEvent {
+    int type;
+    std::string data;
+};
+
+struct LaneState {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::deque<LaneEvent> queue;
+};
+
+std::mutex g_lanesMutex;
+std::map<int, std::shared_ptr<LaneState>> g_lanes;
+
+std::mutex g_codesMutex;
+std::set<std::string> g_seenCodes;
+
+std::mutex g_rngMutex;
+std::mt19937 g_rng(std::random_device{}());
+
+struct Identity {
+    std::string first;
+    std::string last;
+    std::string password;
+    std::string gender;
+    int day = 1;
+    int month = 1;
+    int year = 1995;
+};
+
+struct Mailbox {
+    std::string email;
+    std::string password;
+    std::string token;
+};
+
+const char* FIRST_F[] = {
+        "Amara", "Bella", "Camila", "Dahlia", "Elena", "Freya", "Gia", "Hazel",
+        "Iris", "Jade", "Kiara", "Lena", "Maya", "Nina", "Olive", "Priya",
+        "Quinn", "Rosa", "Sasha", "Tessa", "Uma", "Vera", "Wren", "Yara",
+        "Zoe", "Aisha", "Bianca", "Chloe", "Dana", "Eva", "Fatima", "Gabriela",
+        "Hana", "Isabella", "Julia", "Kira", "Lucia", "Mila", "Nadia", "Ola"
+};
+
+const char* FIRST_M[] = {
+        "Adam", "Ben", "Caleb", "Diego", "Eli", "Felix", "Gabriel", "Hugo",
+        "Ivan", "Jonah", "Kai", "Leo", "Marco", "Noah", "Omar", "Pablo",
+        "Quentin", "Rafael", "Sam", "Theo", "Umar", "Victor", "Wes", "Xander",
+        "Yusuf", "Zane", "Andre", "Bruno", "Carlos", "Daniel", "Emeka", "Finn",
+        "George", "Hadi", "Isaac", "Jamal", "Kevin", "Luis", "Mateo", "Niko"
+};
+
+const char* LAST[] = {
+        "Adams", "Alvarez", "Baker", "Bennett", "Brooks", "Carter", "Chen", "Clarke",
+        "Costa", "Davis", "Diaz", "Evans", "Fischer", "Flores", "Foster", "Garcia",
+        "Gomez", "Grant", "Green", "Hall", "Harris", "Hayes", "Hernandez", "Hughes",
+        "Ito", "Jackson", "James", "Johnson", "Khan", "Kim", "King", "Lee",
+        "Lewis", "Lopez", "Martin", "Martinez", "Miller", "Mitchell", "Moore", "Morales",
+        "Murphy", "Nakamura", "Nelson", "Nguyen", "Novak", "Ortiz", "Parker", "Patel",
+        "Perez", "Phillips", "Powell", "Ramirez", "Reed", "Reyes", "Rivera", "Roberts",
+        "Robinson", "Rodriguez", "Ross", "Russell", "Sanchez", "Santos", "Scott", "Silva",
+        "Singh", "Smith", "Stewart", "Taylor", "Thomas", "Thompson", "Torres", "Turner",
+        "Walker", "Ward", "Watson", "White", "Williams", "Wilson", "Wright", "Young"
+};
+
+const char* MONTHS[] = {
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December"
+};
+
+struct EnvGuard {
+    JNIEnv* env = nullptr;
+    bool attached = false;
+
+    EnvGuard() {
+        if (g_vm == nullptr) return;
+        if (g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_EDETACHED) {
+            if (g_vm->AttachCurrentThread(&env, nullptr) == JNI_OK) {
+                attached = true;
+            } else {
+                env = nullptr;
+            }
+        }
+    }
+
+    ~EnvGuard() {
+        if (attached && g_vm != nullptr) g_vm->DetachCurrentThread();
+    }
+
+    bool ok() const { return env != nullptr; }
+};
+
+std::string fromJava(JNIEnv* env, jstring value) {
+    if (value == nullptr) return "";
+    const char* chars = env->GetStringUTFChars(value, nullptr);
+    if (chars == nullptr) return "";
+    std::string out(chars);
+    env->ReleaseStringUTFChars(value, chars);
+    return out;
+}
+
+jstring toJava(JNIEnv* env, const std::string& value) {
+    return env->NewStringUTF(value.c_str());
+}
+
+std::string lower(std::string value) {
+    std::transform(value.begin(), value.end(), value.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return value;
+}
+
+std::string jsonEscape(const std::string& value) {
+    std::string out;
+    out.reserve(value.size() + 16);
+    for (char c : value) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (static_cast<unsigned char>(c) < 0x20) {
+                    char buffer[8];
+                    std::snprintf(buffer, sizeof(buffer), "\\u%04x", c & 0xff);
+                    out += buffer;
+                } else {
+                    out += c;
+                }
+        }
+    }
+    return out;
+}
+
+std::string jsonValue(const std::string& json, const std::string& key) {
+    std::string needle = "\"" + key + "\":\"";
+    size_t start = json.find(needle);
+    if (start == std::string::npos) return "";
+    start += needle.size();
+    size_t end = json.find('"', start);
+    if (end == std::string::npos) return "";
+    return json.substr(start, end - start);
+}
+
+int rnd(int limit) {
+    if (limit <= 0) return 0;
+    std::lock_guard<std::mutex> lock(g_rngMutex);
+    std::uniform_int_distribution<int> dist(0, limit - 1);
+    return dist(g_rng);
+}
+
+std::string randomLogin(int length) {
+    static const char chars[] = "abcdefghijkmnpqrstuvwxyz23456789";
+    std::string out;
+    out.reserve(length);
+    for (int i = 0; i < length; i++) out += chars[rnd(static_cast<int>(sizeof(chars) - 1))];
+    return out;
+}
+
+std::string randomPassword(int length) {
+    static const char chars[] =
+            "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$";
+    std::string out;
+    out.reserve(length);
+    for (int i = 0; i < length; i++) out += chars[rnd(static_cast<int>(sizeof(chars) - 1))];
+    return out;
+}
+
+Identity makeIdentity() {
+    Identity identity;
+    bool female = rnd(2) == 0;
+    if (female) {
+        identity.first = FIRST_F[rnd(static_cast<int>(sizeof(FIRST_F) / sizeof(FIRST_F[0])))];
+        identity.gender = "Female";
+    } else {
+        identity.first = FIRST_M[rnd(static_cast<int>(sizeof(FIRST_M) / sizeof(FIRST_M[0])))];
+        identity.gender = "Male";
+    }
+    identity.last = LAST[rnd(static_cast<int>(sizeof(LAST) / sizeof(LAST[0])))];
+    identity.password = randomPassword(14);
+    identity.day = 1 + rnd(28);
+    identity.month = 1 + rnd(12);
+    identity.year = 1988 + rnd(17);
+    return identity;
+}
+
+std::string dobString(const Identity& identity) {
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "%04d-%02d-%02d",
+                  identity.year, identity.month, identity.day);
+    return buffer;
+}
+
+void sleepInterruptible(int millis) {
+    int remaining = millis;
+    while (remaining > 0 && g_running.load()) {
+        int step = std::min(remaining, 120);
+        std::this_thread::sleep_for(std::chrono::milliseconds(step));
+        remaining -= step;
+    }
+}
+
+std::string callHttp(const std::string& method, const std::string& url,
+                     const std::string& body, const std::string& bearer) {
+    if (g_bridge == nullptr || g_http == nullptr) return "0\nbridge missing";
+    EnvGuard guard;
+    if (!guard.ok()) return "0\njvm missing";
+    JNIEnv* env = guard.env;
+    jstring jMethod = toJava(env, method);
+    jstring jUrl = toJava(env, url);
+    jstring jBody = toJava(env, body);
+    jstring jBearer = toJava(env, bearer);
+    auto result = static_cast<jstring>(env->CallStaticObjectMethod(
+            g_bridge, g_http, jMethod, jUrl, jBody, jBearer));
+    std::string out;
+    if (result != nullptr) {
+        out = fromJava(env, result);
+        env->DeleteLocalRef(result);
+    }
+    env->DeleteLocalRef(jMethod);
+    env->DeleteLocalRef(jUrl);
+    env->DeleteLocalRef(jBody);
+    env->DeleteLocalRef(jBearer);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return "0\njava exception";
+    }
+    return out;
+}
+
+void callIntString(jmethodID method, int lane, const std::string& value) {
+    if (g_bridge == nullptr || method == nullptr) return;
+    EnvGuard guard;
+    if (!guard.ok()) return;
+    jstring jValue = toJava(guard.env, value);
+    guard.env->CallStaticVoidMethod(g_bridge, method, lane, jValue);
+    guard.env->DeleteLocalRef(jValue);
+    if (guard.env->ExceptionCheck()) guard.env->ExceptionClear();
+}
+
+void callLog(int lane, const std::string& message) {
+    LOGI("lane %d · %s", lane, message.c_str());
+    callIntString(g_log, lane, message);
+}
+
+void callStage(int lane, const std::string& stage) {
+    callIntString(g_stage, lane, stage);
+}
+
+void callStopLane(int lane) {
+    if (g_bridge == nullptr || g_stopLane == nullptr) return;
+    EnvGuard guard;
+    if (!guard.ok()) return;
+    guard.env->CallStaticVoidMethod(g_bridge, g_stopLane, lane);
+    if (guard.env->ExceptionCheck()) guard.env->ExceptionClear();
+}
+
+void callEnterCode(int lane, const std::string& code) {
+    callIntString(g_enterCode, lane, code);
+}
+
+void callSpawn(int lane, const Identity& identity, const std::string& email) {
+    if (g_bridge == nullptr || g_spawn == nullptr) return;
+    EnvGuard guard;
+    if (!guard.ok()) return;
+    JNIEnv* env = guard.env;
+    jstring jFirst = toJava(env, identity.first);
+    jstring jLast = toJava(env, identity.last);
+    jstring jEmail = toJava(env, email);
+    jstring jPassword = toJava(env, identity.password);
+    jstring jDay = toJava(env, std::to_string(identity.day));
+    jstring jMonth = toJava(env, MONTHS[identity.month - 1]);
+    jstring jYear = toJava(env, std::to_string(identity.year));
+    jstring jGender = toJava(env, identity.gender);
+    env->CallStaticVoidMethod(g_bridge, g_spawn, lane, jFirst, jLast, jEmail,
+                              jPassword, jDay, jMonth, jYear, jGender);
+    env->DeleteLocalRef(jFirst);
+    env->DeleteLocalRef(jLast);
+    env->DeleteLocalRef(jEmail);
+    env->DeleteLocalRef(jPassword);
+    env->DeleteLocalRef(jDay);
+    env->DeleteLocalRef(jMonth);
+    env->DeleteLocalRef(jYear);
+    env->DeleteLocalRef(jGender);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+void callAccount(const std::string& json) {
+    if (g_bridge == nullptr || g_account == nullptr) return;
+    EnvGuard guard;
+    if (!guard.ok()) return;
+    jstring jJson = toJava(guard.env, json);
+    guard.env->CallStaticVoidMethod(g_bridge, g_account, jJson);
+    guard.env->DeleteLocalRef(jJson);
+    if (guard.env->ExceptionCheck()) guard.env->ExceptionClear();
+}
+
+void callFinished() {
+    if (g_bridge == nullptr || g_finished == nullptr) return;
+    EnvGuard guard;
+    if (!guard.ok()) return;
+    guard.env->CallStaticVoidMethod(g_bridge, g_finished);
+    if (guard.env->ExceptionCheck()) guard.env->ExceptionClear();
+}
+
+std::shared_ptr<LaneState> laneState(int lane) {
+    std::lock_guard<std::mutex> lock(g_lanesMutex);
+    auto it = g_lanes.find(lane);
+    return it == g_lanes.end() ? nullptr : it->second;
+}
+
+void registerLane(int lane) {
+    auto state = std::make_shared<LaneState>();
+    std::lock_guard<std::mutex> lock(g_lanesMutex);
+    g_lanes[lane] = state;
+}
+
+void unregisterLane(int lane) {
+    std::lock_guard<std::mutex> lock(g_lanesMutex);
+    g_lanes.erase(lane);
+}
+
+std::vector<std::string> domainsFrom(const std::string& body) {
+    std::vector<std::string> out;
+    std::string needle = "\"domain\":\"";
+    size_t pos = 0;
+    while ((pos = body.find(needle, pos)) != std::string::npos) {
+        pos += needle.size();
+        size_t end = body.find('"', pos);
+        if (end == std::string::npos) break;
+        std::string domain = body.substr(pos, end - pos);
+        std::string context = body.substr(pos, std::min<size_t>(260, body.size() - pos));
+        std::string lowContext = lower(context);
+        if (!domain.empty()
+                && lowContext.find("\"isprivate\":true") == std::string::npos
+                && lowContext.find("\"isactive\":false") == std::string::npos) {
+            out.push_back(domain);
+        }
+        pos = end;
+    }
+    return out;
+}
+
+bool createMailbox(Mailbox& mailbox) {
+    for (int attempt = 0; attempt < 3 && g_running.load(); attempt++) {
+        std::string response = callHttp("GET", "https://api.mail.tm/domains", "", "");
+        size_t split = response.find('\n');
+        if (split == std::string::npos) {
+            sleepInterruptible(800);
+            continue;
+        }
+        int status = std::atoi(response.substr(0, split).c_str());
+        std::string body = response.substr(split + 1);
+        if (status != 200) {
+            LOGI("mail.tm domains -> %d", status);
+            sleepInterruptible(900);
+            continue;
+        }
+        std::vector<std::string> domains = domainsFrom(body);
+        if (domains.empty()) {
+            sleepInterruptible(700);
+            continue;
+        }
+
+        for (size_t i = 0; i < domains.size() && i < 3; i++) {
+            mailbox.email = randomLogin(12) + "@" + domains[i];
+            mailbox.password = randomPassword(16);
+            std::string payload = "{\"address\":\"" + mailbox.email
+                    + "\",\"password\":\"" + mailbox.password + "\"}";
+            std::string created = callHttp("POST", "https://api.mail.tm/accounts",
+                                           payload, "");
+            size_t cut = created.find('\n');
+            int code = cut == std::string::npos ? 0
+                                                : std::atoi(created.substr(0, cut).c_str());
+            if (code != 200 && code != 201) {
+                LOGI("mail.tm account -> %d", code);
+                continue;
+            }
+            std::string tokenResponse = callHttp("POST", "https://api.mail.tm/token",
+                                                 payload, "");
+            size_t tokenCut = tokenResponse.find('\n');
+            int tokenCode = tokenCut == std::string::npos ? 0
+                    : std::atoi(tokenResponse.substr(0, tokenCut).c_str());
+            if (tokenCode != 200) {
+                LOGI("mail.tm token -> %d", tokenCode);
+                continue;
+            }
+            mailbox.token = jsonValue(tokenResponse, "token");
+            if (!mailbox.token.empty()) return true;
+        }
+        sleepInterruptible(900);
+    }
+    return false;
+}
+
+std::vector<std::string> messageIds(const std::string& body) {
+    std::vector<std::string> ids;
+    size_t pos = 0;
+    while ((pos = body.find("\"id\":\"", pos)) != std::string::npos) {
+        size_t start = pos + 6;
+        size_t end = start;
+        while (end < body.size() && std::isxdigit(static_cast<unsigned char>(body[end]))) end++;
+        if (end - start == 24 && end < body.size() && body[end] == '"') {
+            ids.push_back(body.substr(start, 24));
+        }
+        pos = start;
+    }
+    return ids;
+}
+
+std::string extractCode(const std::string& raw) {
+    std::string text = lower(raw);
+    size_t pos = 0;
+    while ((pos = text.find("code", pos)) != std::string::npos) {
+        size_t end = std::min(text.size(), pos + 140);
+        size_t i = pos + 4;
+        while (i < end) {
+            if (std::isdigit(static_cast<unsigned char>(text[i]))) {
+                size_t j = i;
+                while (j < end && std::isdigit(static_cast<unsigned char>(text[j]))) j++;
+                size_t length = j - i;
+                if (length == 5 || length == 6 || length == 8) {
+                    return text.substr(i, length);
+                }
+                i = j;
+            } else {
+                i++;
+            }
+        }
+        pos += 4;
+    }
+
+    for (size_t i = 0; i < text.size();) {
+        if (!std::isdigit(static_cast<unsigned char>(text[i]))) {
+            i++;
+            continue;
+        }
+        size_t j = i;
+        while (j < text.size() && std::isdigit(static_cast<unsigned char>(text[j]))) j++;
+        size_t length = j - i;
+        if (length == 5 || length == 6 || length == 8) {
+            return text.substr(i, length);
+        }
+        i = j;
+    }
+    return "";
+}
+
+std::string pollCode(Mailbox& mailbox, int timeoutSeconds) {
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
+    std::set<std::string> seen;
+    while (g_running.load() && std::chrono::steady_clock::now() < deadline) {
+        std::string response = callHttp("GET", "https://api.mail.tm/messages?page=1",
+                                        "", mailbox.token);
+        size_t split = response.find('\n');
+        int status = split == std::string::npos ? 0
+                                                : std::atoi(response.substr(0, split).c_str());
+        if (status == 200) {
+            std::string body = response.substr(split + 1);
+            for (const std::string& id : messageIds(body)) {
+                if (seen.count(id)) continue;
+                seen.insert(id);
+                std::string message = callHttp("GET", "https://api.mail.tm/messages/" + id,
+                                               "", mailbox.token);
+                size_t cut = message.find('\n');
+                int codeStatus = cut == std::string::npos ? 0
+                        : std::atoi(message.substr(0, cut).c_str());
+                if (codeStatus != 200) continue;
+                std::string full = message.substr(cut + 1);
+                std::string low = lower(full);
+                if (low.find("facebook") == std::string::npos
+                        && low.find("meta") == std::string::npos) {
+                    continue;
+                }
+                std::string code = extractCode(full);
+                if (code.empty()) continue;
+                {
+                    std::lock_guard<std::mutex> lock(g_codesMutex);
+                    if (g_seenCodes.count(code)) continue;
+                    g_seenCodes.insert(code);
+                }
+                return code;
+            }
+        } else if (status == 429) {
+            sleepInterruptible(3000);
+            continue;
+        }
+        sleepInterruptible(1200);
+    }
+    return "";
+}
+
+bool waitEvent(int lane, const std::vector<int>& wanted, int timeoutMillis,
+               int* outType, std::string* outData) {
+    auto state = laneState(lane);
+    if (state == nullptr) return false;
+    auto deadline = std::chrono::steady_clock::now()
+            + std::chrono::milliseconds(timeoutMillis);
+    while (g_running.load() && std::chrono::steady_clock::now() < deadline) {
+        std::unique_lock<std::mutex> lock(state->mutex);
+        if (state->queue.empty()) {
+            state->cv.wait_for(lock, std::chrono::milliseconds(250));
+        }
+        while (!state->queue.empty()) {
+            LaneEvent event = state->queue.front();
+            state->queue.pop_front();
+            if (event.type == 7) {
+                *outType = event.type;
+                *outData = event.data;
+                return true;
+            }
+            for (int type : wanted) {
+                if (event.type == type) {
+                    *outType = event.type;
+                    *outData = event.data;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+void failLane(int lane, const std::string& reason) {
+    g_failed.fetch_add(1);
+    callLog(lane, "failed · " + reason);
+    callStage(lane, "failed");
+    callStopLane(lane);
+}
+
+void recordAccount(int lane, const Identity& identity, const Mailbox& mailbox,
+                   const std::string& uid, const std::string& status,
+                   const std::string& cookies) {
+    g_created.fetch_add(1);
+    if (status == "confirmed") g_confirmed.fetch_add(1);
+
+    std::string json = "{";
+    json += "\"email\":\"" + jsonEscape(mailbox.email) + "\",";
+    json += "\"password\":\"" + jsonEscape(mailbox.password) + "\",";
+    json += "\"uid\":\"" + jsonEscape(uid) + "\",";
+    json += "\"status\":\"" + jsonEscape(status) + "\",";
+    json += "\"cookies\":\"" + jsonEscape(cookies) + "\",";
+    json += "\"name\":\"" + jsonEscape(identity.first + " " + identity.last) + "\",";
+    json += "\"dob\":\"" + dobString(identity) + "\",";
+    json += "\"sex\":\"" + jsonEscape(identity.gender) + "\",";
+    json += "\"lane\":" + std::to_string(lane) + ",";
+    json += "\"ts\":" + std::to_string(static_cast<long long>(std::time(nullptr)));
+    json += "}";
+    callAccount(json);
+    callLog(lane, "account " + status + " · uid " + uid);
+    callStage(lane, status);
+}
+
+void workerLoop(int index) {
+    while (g_running.load()) {
+        if (g_created.load() >= g_target) break;
+        if (g_attempts.load() >= g_target * 3 + 3) break;
+
+        Identity identity = makeIdentity();
+        g_attempts.fetch_add(1);
+        int lane = g_laneSeq.fetch_add(1) + 1;
+        registerLane(lane);
+
+        callStage(lane, "mailbox");
+        callLog(lane, "identity " + identity.first + " " + identity.last
+                + " · " + dobString(identity) + " · " + identity.gender);
+
+        Mailbox mailbox;
+        if (!createMailbox(mailbox)) {
+            failLane(lane, "mailbox create failed");
+            unregisterLane(lane);
+            continue;
+        }
+        callLog(lane, "inbox " + mailbox.email + " · token ready");
+        callStage(lane, "opening");
+        callSpawn(lane, identity, mailbox.email);
+
+        int type = 0;
+        std::string data;
+        bool got = waitEvent(lane, {3, 4}, 210000, &type, &data);
+        if (!got) {
+            if (g_running.load()) failLane(lane, "lane timed out");
+            callStopLane(lane);
+            unregisterLane(lane);
+            continue;
+        }
+        if (type == 7) {
+            unregisterLane(lane);
+            continue;
+        }
+
+        std::string uid;
+        std::string cookies;
+        std::string status;
+
+        if (type == 4) {
+            size_t split = data.find('|');
+            uid = split == std::string::npos ? data : data.substr(0, split);
+            cookies = split == std::string::npos ? "" : data.substr(split + 1);
+            status = "created";
+        } else {
+            callStage(lane, "otp wait");
+            callLog(lane, "confirmation page · polling mailbox");
+            std::string code = pollCode(mailbox, g_otpSeconds);
+            if (code.empty()) {
+                failLane(lane, "no otp in " + std::to_string(g_otpSeconds) + "s");
+                callStopLane(lane);
+                unregisterLane(lane);
+                continue;
+            }
+            callLog(lane, "otp " + code + " · submitting");
+            callStage(lane, "code entered");
+            callEnterCode(lane, code);
+
+            int confirmType = 0;
+            std::string confirmData;
+            bool confirmed = waitEvent(lane, {5, 6}, 130000, &confirmType, &confirmData);
+            if (!confirmed) {
+                if (g_running.load()) failLane(lane, "confirmation timed out");
+                callStopLane(lane);
+                unregisterLane(lane);
+                continue;
+            }
+            size_t split = confirmData.find('|');
+            uid = split == std::string::npos ? confirmData : confirmData.substr(0, split);
+            cookies = split == std::string::npos ? "" : confirmData.substr(split + 1);
+            status = confirmType == 5 ? "confirmed" : "unconfirmed";
+        }
+
+        recordAccount(lane, identity, mailbox, uid, status, cookies);
+        callStopLane(lane);
+        unregisterLane(lane);
+        sleepInterruptible(350);
+    }
+
+    int remaining = g_activeWorkers.fetch_sub(1) - 1;
+    if (remaining == 0) {
+        g_running.store(false);
+        callFinished();
+    }
+}
+
+} // namespace
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
+    (void) reserved;
+    g_vm = vm;
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        return JNI_ERR;
+    }
+    jclass bridge = env->FindClass("com/veqxoo/liteforge/EngineBridge");
+    if (bridge == nullptr) {
+        env->ExceptionClear();
+        LOGI("EngineBridge not found");
+        return JNI_VERSION_1_6;
+    }
+    g_bridge = static_cast<jclass>(env->NewGlobalRef(bridge));
+    env->DeleteLocalRef(bridge);
+    if (g_bridge == nullptr) return JNI_VERSION_1_6;
+
+    g_http = env->GetStaticMethodID(g_bridge, "http",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+    g_spawn = env->GetStaticMethodID(g_bridge, "spawnLane",
+            "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
+            "Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+    g_stopLane = env->GetStaticMethodID(g_bridge, "stopLane", "(I)V");
+    g_enterCode = env->GetStaticMethodID(g_bridge, "enterCode", "(ILjava/lang/String;)V");
+    g_log = env->GetStaticMethodID(g_bridge, "log", "(ILjava/lang/String;)V");
+    g_stage = env->GetStaticMethodID(g_bridge, "stage", "(ILjava/lang/String;)V");
+    g_account = env->GetStaticMethodID(g_bridge, "account", "(Ljava/lang/String;)V");
+    g_finished = env->GetStaticMethodID(g_bridge, "finished", "()V");
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        LOGI("bridge method lookup failed");
+    }
+    return JNI_VERSION_1_6;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_veqxoo_liteforge_NativeEngine_start(JNIEnv* env, jclass clazz,
+                                             jint workers, jint target, jint otpSeconds) {
+    (void) env;
+    (void) clazz;
+    if (g_activeWorkers.load() > 0) return -1;
+
+    g_workers = std::max(1, std::min(12, static_cast<int>(workers)));
+    g_target = std::max(1, std::min(999, static_cast<int>(target)));
+    g_otpSeconds = std::max(30, std::min(900, static_cast<int>(otpSeconds)));
+
+    g_created.store(0);
+    g_confirmed.store(0);
+    g_failed.store(0);
+    g_attempts.store(0);
+    g_laneSeq.store(0);
+    {
+        std::lock_guard<std::mutex> lock(g_codesMutex);
+        g_seenCodes.clear();
+    }
+    g_activeWorkers.store(g_workers);
+    g_running.store(true);
+
+    for (int i = 0; i < g_workers; i++) {
+        try {
+            std::thread([i]() { workerLoop(i); }).detach();
+        } catch (...) {
+            g_activeWorkers.fetch_sub(1);
+            if (g_activeWorkers.load() == 0) {
+                g_running.store(false);
+                callFinished();
+            }
+        }
+    }
+    return 0;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_veqxoo_liteforge_NativeEngine_stop(JNIEnv* env, jclass clazz) {
+    (void) env;
+    (void) clazz;
+    g_running.store(false);
+    std::lock_guard<std::mutex> lock(g_lanesMutex);
+    for (auto& entry : g_lanes) {
+        if (entry.second != nullptr) entry.second->cv.notify_all();
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_veqxoo_liteforge_NativeEngine_stats(JNIEnv* env, jclass clazz) {
+    (void) clazz;
+    std::string json = "{";
+    json += "\"running\":" + std::to_string(g_running.load() ? 1 : 0) + ",";
+    json += "\"active\":" + std::to_string(g_activeWorkers.load()) + ",";
+    json += "\"created\":" + std::to_string(g_created.load()) + ",";
+    json += "\"confirmed\":" + std::to_string(g_confirmed.load()) + ",";
+    json += "\"failed\":" + std::to_string(g_failed.load()) + ",";
+    json += "\"attempts\":" + std::to_string(g_attempts.load()) + ",";
+    json += "\"workers\":" + std::to_string(g_workers) + ",";
+    json += "\"target\":" + std::to_string(g_target);
+    json += "}";
+    return toJava(env, json);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_veqxoo_liteforge_NativeEngine_laneEvent(JNIEnv* env, jclass clazz,
+                                                 jint lane, jint type, jstring data) {
+    (void) clazz;
+    std::string value = fromJava(env, data);
+    auto state = laneState(lane);
+    if (state == nullptr) return;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->queue.push_back({static_cast<int>(type), value});
+    }
+    state->cv.notify_all();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_veqxoo_liteforge_NativeEngine_shutdown(JNIEnv* env, jclass clazz) {
+    (void) env;
+    (void) clazz;
+    g_running.store(false);
+    std::lock_guard<std::mutex> lock(g_lanesMutex);
+    for (auto& entry : g_lanes) {
+        if (entry.second != nullptr) entry.second->cv.notify_all();
+    }
+}

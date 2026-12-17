@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#14110F</color>
+    <color name="surface">#1C1815</color>
+    <color name="surface2">#241F1A</color>
+    <color name="ink">#F1E7D8</color>
+    <color name="muted">#9C9083</color>
+    <color name="faint">#6E6459</color>
+    <color name="line">#2E2721</color>
+    <color name="ember">#E06A3F</color>
+    <color name="ember_dim">#B4522F</color>
+    <color name="moss">#8FA97A</color>
+    <color name="sand">#C9A36A</color>
+    <color name="rust">#C05B4A</color>
+    <color name="transparent">#00000000</color>
+</resources>
