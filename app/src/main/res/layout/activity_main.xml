@@ -361,45 +361,6 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:letterSpacing="0.12"
-                    android:text="ENROLL 2FA · ACCOUNTS CENTER"
-                    android:textColor="@color/muted"
-                    android:textSize="9sp" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="captures FB authenticator key after confirm · blank if setup fails"
-                    android:textColor="@color/faint"
-                    android:textSize="9sp" />
-            </LinearLayout>
-
-            <Switch
-                android:id="@+id/enrollSwitch"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:checked="true"
-                android:thumbTint="@color/switch_thumb"
-                android:trackTint="@color/switch_track" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
             android:orientation="horizontal">
 
@@ -689,6 +650,16 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1" />
+
+                <TextView
+                    android:id="@+id/checkBtn"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:padding="6dp"
+                    android:letterSpacing="0.08"
+                    android:text="CHECK"
+                    android:textColor="@color/moss"
+                    android:textSize="9sp" />
 
                 <TextView
                     android:id="@+id/exportBtn"

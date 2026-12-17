@@ -28,7 +28,6 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.ViewFlipper;
@@ -56,17 +55,10 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
     private static final String PREFS = "liteforge";
     private static final int MAX_LOG_LINES = 600;
 
-    public static boolean enrollTwoFactor() {
-        MainActivity activity = INSTANCE;
-        if (activity == null || activity.prefs == null) return true;
-        return activity.prefs.getBoolean("enroll2fa", true);
-    }
-
     private EditText workersInput;
     private EditText targetInput;
     private EditText otpInput;
     private EditText passwordInput;
-    private Switch enrollSwitch;
     private TextView statusText;
     private View statusDot;
     private View statusChip;
@@ -129,14 +121,12 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         workersInput.setText(String.valueOf(prefs.getInt("workers", 1)));
         targetInput.setText(String.valueOf(prefs.getInt("target", 10)));
         otpInput.setText(String.valueOf(prefs.getInt("otp", 240)));
-        enrollSwitch.setChecked(prefs.getBoolean("enroll2fa", true));
-        enrollSwitch.setOnCheckedChangeListener((button, checked) ->
-                prefs.edit().putBoolean("enroll2fa", checked).apply());
         ensureStorageAccess();
 
         startBtn.setOnClickListener(v -> startRun());
         stopBtn.setOnClickListener(v -> stopRun());
         exportBtn.setOnClickListener(v -> exportAccounts());
+        findViewById(R.id.checkBtn).setOnClickListener(v -> runChecker());
         findViewById(R.id.clearLogBtn).setOnClickListener(v -> logText.setText(""));
         findViewById(R.id.wipeBtn).setOnClickListener(v -> confirmWipe());
 
@@ -156,7 +146,6 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         targetInput = findViewById(R.id.targetInput);
         otpInput = findViewById(R.id.otpInput);
         passwordInput = findViewById(R.id.passwordInput);
-        enrollSwitch = findViewById(R.id.enrollSwitch);
         statusText = findViewById(R.id.statusText);
         statusDot = findViewById(R.id.statusDot);
         statusChip = findViewById(R.id.statusChip);
@@ -652,6 +641,29 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         }
     }
 
+    private void runChecker() {
+        if (AccountChecker.busy()) {
+            toast("check already running");
+            return;
+        }
+        appendLog(0, "checker · reading " + AccountSheet.RELATIVE_PATH);
+        AccountChecker.checkAsync(result -> {
+            appendLog(0, "checker · " + result.message);
+            for (String dead : result.deadUids) appendLog(0, "checker · dead " + dead);
+            if (result.removed > 0) {
+                accounts.removeIf(account -> result.deadUids.contains(
+                        account.optString("uid", "").trim().split("\\|")[0].trim()));
+                accountList.removeAllViews();
+                for (int i = accounts.size() - 1; i >= 0; i--) {
+                    accountList.addView(buildAccountRow(accounts.get(i)));
+                }
+                accountCount.setText(String.valueOf(accounts.size()));
+                accountEmpty.setVisibility(accounts.isEmpty() ? View.VISIBLE : View.GONE);
+            }
+            toast(result.message);
+        });
+    }
+
     private void exportAccounts() {
         if (accounts.isEmpty()) {
             toast("no accounts yet");
@@ -699,6 +711,13 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         updateStatus(false);
         appendLog(0, "engine finished");
         stopAllLanes();
+        autoCheck();
+    }
+
+    private void autoCheck() {
+        if (!AccountSheet.file().exists()) return;
+        if (AccountChecker.busy()) return;
+        handler.postDelayed(this::runChecker, 2500);
     }
 
     private void stopAllLanes() {

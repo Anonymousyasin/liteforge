@@ -16,7 +16,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.zip.ZipEntry;
@@ -73,6 +75,51 @@ public final class AccountSheet {
                 MAIN.post(() -> callback.onDone(done, text));
             }
         });
+    }
+
+    public static List<String[]> rows() {
+        synchronized (LOCK) {
+            return readRows(file());
+        }
+    }
+
+    // Deletes every row whose UID (first token) is in ids, in one atomic rewrite.
+    public static int remove(Set<String> ids) {
+        if (ids == null || ids.isEmpty()) return 0;
+        Set<String> keys = new HashSet<>();
+        for (String id : ids) {
+            if (id == null) continue;
+            String key = id.trim().split("\\|")[0].trim();
+            if (!key.isEmpty()) keys.add(key);
+        }
+        if (keys.isEmpty()) return 0;
+        synchronized (LOCK) {
+            File target = file();
+            List<String[]> rows = readRows(target);
+            if (rows.size() <= 1) return 0;
+            List<String[]> kept = new ArrayList<>();
+            kept.add(rows.get(0));
+            int removed = 0;
+            for (int i = 1; i < rows.size(); i++) {
+                String[] row = rows.get(i);
+                String key = row != null && row.length > 0 && row[0] != null
+                        ? row[0].trim().split("\\|")[0].trim() : "";
+                if (!key.isEmpty() && keys.contains(key)) {
+                    removed++;
+                    continue;
+                }
+                kept.add(row);
+            }
+            if (removed == 0) return 0;
+            try {
+                writeRows(target, kept);
+                lastError = "";
+                return removed;
+            } catch (Throwable error) {
+                lastError = error.getClass().getSimpleName() + ": " + error.getMessage();
+                return 0;
+            }
+        }
     }
 
     public static boolean append(String uid, String password, String twofa, String cookies) {
