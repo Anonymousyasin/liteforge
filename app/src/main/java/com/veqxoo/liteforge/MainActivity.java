@@ -67,6 +67,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
     private TextView statLive;
     private TextView statFailed;
     private TextView statRate;
+    private TextView statTime;
     private FrameLayout laneHost;
     private TextView lanePlaceholder;
     private TextView liveLaneLabel;
@@ -95,6 +96,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
     private boolean running;
     private boolean multiProfile;
     private long runStarted;
+    private long runElapsed;
     private int selectedLane;
 
     private final Runnable statsTick = new Runnable() {
@@ -165,6 +167,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         statLive = findViewById(R.id.statLive);
         statFailed = findViewById(R.id.statFailed);
         statRate = findViewById(R.id.statRate);
+        statTime = findViewById(R.id.statTime);
         laneHost = findViewById(R.id.laneHost);
         lanePlaceholder = findViewById(R.id.lanePlaceholder);
         liveLaneLabel = findViewById(R.id.liveLaneLabel);
@@ -220,6 +223,8 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
 
         running = true;
         runStarted = System.currentTimeMillis();
+        runElapsed = 0;
+        statTime.setText("0:00");
         updateStatus(true);
         appendLog(0, "run started · " + workers + " lane" + (workers == 1 ? "" : "s")
                 + " · target " + target + " · otp " + otp + "s"
@@ -231,11 +236,25 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
     }
 
     private void stopRun() {
+        finishClock();
         running = false;
         NativeEngine.stop();
         stopAllLanes();
         updateStatus(false);
-        appendLog(0, "run stopped");
+        appendLog(0, "run stopped · " + elapsedText(runElapsed));
+    }
+
+    private void finishClock() {
+        if (runStarted > 0) runElapsed = System.currentTimeMillis() - runStarted;
+    }
+
+    private String elapsedText(long ms) {
+        long total = Math.max(0, ms) / 1000L;
+        long hours = total / 3600;
+        long minutes = (total % 3600) / 60;
+        long seconds = total % 60;
+        if (hours > 0) return String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds);
+        return String.format(Locale.US, "%d:%02d", minutes, seconds);
     }
 
     private void clearRunUi() {
@@ -254,6 +273,9 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         statLive.setText("0");
         statFailed.setText("0");
         statRate.setText("—");
+        statTime.setText("0:00");
+        runStarted = 0;
+        runElapsed = 0;
     }
 
     private void updateStatus(boolean active) {
@@ -286,11 +308,18 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
             } else if (!running) {
                 statRate.setText("—");
             }
+            if (runStarted > 0) {
+                long elapsed = running ? System.currentTimeMillis() - runStarted
+                        : Math.max(0, runElapsed);
+                statTime.setText(elapsedText(elapsed));
+            }
 
             if (running && nativeRunning == 0 && active == 0) {
+                finishClock();
                 running = false;
                 updateStatus(false);
-                appendLog(0, "engine finished · " + created + " made · " + failed + " failed");
+                appendLog(0, "engine finished · " + created + " made · " + failed
+                        + " failed · " + elapsedText(runElapsed));
                 stopAllLanes();
             }
         } catch (Throwable ignored) {}
@@ -737,9 +766,10 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
 
     public void engineFinished() {
         if (!running && lanes.isEmpty()) return;
+        finishClock();
         running = false;
         updateStatus(false);
-        appendLog(0, "engine finished");
+        appendLog(0, "engine finished · " + elapsedText(runElapsed));
         stopAllLanes();
         autoCheck();
     }

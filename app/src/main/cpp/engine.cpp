@@ -428,10 +428,39 @@ std::vector<std::string> domainsFrom(const std::string& body) {
     return out;
 }
 
-std::mutex g_mailboxMutex;
+std::mutex g_mailGateMutex;
+std::condition_variable g_mailGateCv;
+int g_mailActive = 0;
+const int MAIL_PARALLEL = 3;
+
+// Caps concurrent mailbox creations so lanes actually overlap without
+// tripping mail.tm's per-IP rate limit into a storm.
+struct MailSlot {
+    bool ok = false;
+
+    MailSlot() {
+        std::unique_lock<std::mutex> lock(g_mailGateMutex);
+        while (g_mailActive >= MAIL_PARALLEL) {
+            if (!g_running.load()) return;
+            g_mailGateCv.wait_for(lock, std::chrono::milliseconds(250));
+        }
+        g_mailActive++;
+        ok = true;
+    }
+
+    ~MailSlot() {
+        if (!ok) return;
+        {
+            std::lock_guard<std::mutex> lock(g_mailGateMutex);
+            g_mailActive--;
+        }
+        g_mailGateCv.notify_one();
+    }
+};
 
 bool createMailbox(Mailbox& mailbox) {
-    std::lock_guard<std::mutex> gate(g_mailboxMutex);
+    MailSlot slot;
+    if (!slot.ok) return false;
     mailbox.token.clear();
     for (int round = 0; round < 10 && g_running.load(); round++) {
         std::string response = callHttp("GET", "https://api.mail.tm/domains", "", "");
@@ -854,11 +883,11 @@ void workerLoop(int index) {
 
         Mailbox mailbox;
         bool mailOk = false;
-        for (int mailTry = 0; mailTry < 3 && g_running.load() && !mailOk; mailTry++) {
+        for (int mailTry = 0; mailTry < 5 && g_running.load() && !mailOk; mailTry++) {
             mailOk = createMailbox(mailbox);
             if (!mailOk && g_running.load()) {
                 callLog(lane, "mailbox busy · retrying");
-                sleepInterruptible(900 + mailTry * 600 + rnd(400));
+                sleepInterruptible(700 + mailTry * 500 + rnd(400));
             }
         }
         if (!mailOk) {
