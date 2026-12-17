@@ -54,6 +54,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
 
     private static final String PREFS = "liteforge";
     private static final int MAX_LOG_LINES = 600;
+    private static final long CHECK_INTERVAL_MS = 5L * 60L * 1000L;
 
     private EditText workersInput;
     private EditText targetInput;
@@ -104,6 +105,16 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         }
     };
 
+    private final Runnable checkTick = new Runnable() {
+        @Override
+        public void run() {
+            if (AccountSheet.file().length() > 0 && !AccountChecker.busy()) {
+                runChecker(true);
+            }
+            handler.postDelayed(this, CHECK_INTERVAL_MS);
+        }
+    };
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -126,7 +137,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         startBtn.setOnClickListener(v -> startRun());
         stopBtn.setOnClickListener(v -> stopRun());
         exportBtn.setOnClickListener(v -> exportAccounts());
-        findViewById(R.id.checkBtn).setOnClickListener(v -> runChecker());
+        findViewById(R.id.checkBtn).setOnClickListener(v -> runChecker(false));
         findViewById(R.id.clearLogBtn).setOnClickListener(v -> logText.setText(""));
         findViewById(R.id.wipeBtn).setOnClickListener(v -> confirmWipe());
 
@@ -139,6 +150,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         updateStatus(false);
         updateEmptyState();
         handler.post(statsTick);
+        handler.postDelayed(checkTick, CHECK_INTERVAL_MS);
     }
 
     private void bindViews() {
@@ -641,9 +653,9 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         }
     }
 
-    private void runChecker() {
+    private void runChecker(boolean quiet) {
         if (AccountChecker.busy()) {
-            toast("check already running");
+            if (!quiet) toast("check already running");
             return;
         }
         appendLog(0, "checker · reading " + AccountSheet.RELATIVE_PATH);
@@ -660,7 +672,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
                 accountCount.setText(String.valueOf(accounts.size()));
                 accountEmpty.setVisibility(accounts.isEmpty() ? View.VISIBLE : View.GONE);
             }
-            toast(result.message);
+            if (!quiet) toast(result.message);
         });
     }
 
@@ -717,7 +729,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
     private void autoCheck() {
         if (!AccountSheet.file().exists()) return;
         if (AccountChecker.busy()) return;
-        handler.postDelayed(this::runChecker, 2500);
+        handler.postDelayed(() -> runChecker(true), 2500);
     }
 
     private void stopAllLanes() {
