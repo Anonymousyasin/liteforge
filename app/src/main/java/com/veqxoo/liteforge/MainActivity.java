@@ -187,7 +187,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
     private void startRun() {
         if (running) return;
         int workers = clamp(parseInt(workersInput, 1), 1, 12);
-        int target = clamp(parseInt(targetInput, 10), 1, 999);
+        int target = clamp(parseInt(targetInput, 10), 1, 9999999);
         int otp = clamp(parseInt(otpInput, 240), 30, 900);
         String fixedPassword = passwordInput.getText().toString().trim();
 

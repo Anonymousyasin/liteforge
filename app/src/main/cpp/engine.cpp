@@ -981,7 +981,7 @@ Java_com_veqxoo_liteforge_NativeEngine_start(JNIEnv* env, jclass clazz,
     g_fixedPassword = fixedPassword == nullptr ? "" : fromJava(env, fixedPassword);
 
     g_workers = std::max(1, std::min(12, static_cast<int>(workers)));
-    g_target = std::max(1, std::min(999, static_cast<int>(target)));
+    g_target = std::max(1, std::min(9999999, static_cast<int>(target)));
     g_otpSeconds = std::max(30, std::min(900, static_cast<int>(otpSeconds)));
 
     g_created.store(0);
