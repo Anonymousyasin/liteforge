@@ -271,7 +271,6 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         } catch (Throwable ignored) {}
     }
 
-    @Override
     public void spawnLane(int lane, String first, String last, String email,
                           String password, String day, String month, String year, String gender) {
         laneEmails.put(lane, email);
@@ -339,7 +338,6 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
                 + (email == null ? "" : " · " + email));
     }
 
-    @Override
     public void stopLane(int lane) {
         removeLane(lane);
     }
