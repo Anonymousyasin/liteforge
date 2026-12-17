@@ -60,6 +60,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
     private EditText targetInput;
     private EditText otpInput;
     private EditText passwordInput;
+    private EditText checkPathInput;
     private TextView statusText;
     private View statusDot;
     private View statusChip;
@@ -110,7 +111,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
     private final Runnable checkTick = new Runnable() {
         @Override
         public void run() {
-            if (AccountSheet.file().length() > 0 && !AccountChecker.busy()) {
+            if (AccountChecker.resolve(checkPath()).isFile() && !AccountChecker.busy()) {
                 runChecker(true);
             }
             handler.postDelayed(this, CHECK_INTERVAL_MS);
@@ -140,6 +141,8 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         stopBtn.setOnClickListener(v -> stopRun());
         exportBtn.setOnClickListener(v -> exportAccounts());
         findViewById(R.id.checkBtn).setOnClickListener(v -> runChecker(false));
+        findViewById(R.id.formatBtn).setOnClickListener(v -> openFormatter());
+        checkPathInput.setText(prefs.getString("checkPath", AccountSheet.file().getAbsolutePath()));
         findViewById(R.id.clearLogBtn).setOnClickListener(v -> logText.setText(""));
         findViewById(R.id.wipeBtn).setOnClickListener(v -> confirmWipe());
 
@@ -160,6 +163,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         targetInput = findViewById(R.id.targetInput);
         otpInput = findViewById(R.id.otpInput);
         passwordInput = findViewById(R.id.passwordInput);
+        checkPathInput = findViewById(R.id.checkPathInput);
         statusText = findViewById(R.id.statusText);
         statusDot = findViewById(R.id.statusDot);
         statusChip = findViewById(R.id.statusChip);
@@ -649,7 +653,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         top.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView emailView = new TextView(this);
-        emailView.setText(email);
+        emailView.setText(email.isEmpty() && !uid.isEmpty() ? "uid " + uid : email);
         emailView.setTextSize(12);
         emailView.setTextColor(Color.parseColor("#F1E7D8"));
         LinearLayout.LayoutParams emailParams = new LinearLayout.LayoutParams(
@@ -701,8 +705,15 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
             case "confirmed": return "#8FA97A";
             case "created": return "#C9A36A";
             case "unconfirmed": return "#E06A3F";
+            case "imported": return "#C9A36A";
             default: return "#C05B4A";
         }
+    }
+
+    private String checkPath() {
+        String path = checkPathInput == null ? "" : checkPathInput.getText().toString().trim();
+        if (path.isEmpty()) path = AccountSheet.file().getAbsolutePath();
+        return path;
     }
 
     private void runChecker(boolean quiet) {
@@ -710,8 +721,10 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
             if (!quiet) toast("check already running");
             return;
         }
-        appendLog(0, "checker · reading " + AccountSheet.RELATIVE_PATH);
-        AccountChecker.checkAsync(result -> {
+        String path = checkPath();
+        prefs.edit().putString("checkPath", path).apply();
+        appendLog(0, "checker · reading " + path);
+        AccountChecker.checkAsync(path, result -> {
             appendLog(0, "checker · " + result.message);
             for (String dead : result.deadUids) appendLog(0, "checker · dead " + dead);
             if (result.removed > 0) {
@@ -780,9 +793,78 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
     }
 
     private void autoCheck() {
-        if (!AccountSheet.file().exists()) return;
+        if (!AccountChecker.resolve(checkPath()).isFile()) return;
         if (AccountChecker.busy()) return;
         handler.postDelayed(() -> runChecker(true), 2500);
+    }
+
+    private void openFormatter() {
+        EditText input = new EditText(this);
+        input.setHint("uid|pass|2fa|cookies  or  uid-pass-cookies · one per line");
+        input.setTextColor(Color.parseColor("#F1E7D8"));
+        input.setHintTextColor(Color.parseColor("#6E6459"));
+        input.setTextSize(11);
+        input.setTypeface(Typeface.MONOSPACE);
+        input.setMinLines(6);
+        input.setGravity(Gravity.TOP | Gravity.START);
+        input.setBackgroundResource(R.drawable.inset);
+        int pad = dp(10);
+        input.setPadding(pad, pad, pad, pad);
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(dp(16), dp(8), dp(16), 0);
+        wrap.addView(input, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
+        new AlertDialog.Builder(this)
+                .setTitle("format accounts")
+                .setView(wrap)
+                .setNegativeButton("cancel", null)
+                .setPositiveButton("append", (dialog, which) -> formatAccounts(input.getText().toString()))
+                .show();
+    }
+
+    private void formatAccounts(String text) {
+        new Thread(() -> {
+            int ok = 0;
+            int bad = 0;
+            List<String[]> added = new ArrayList<>();
+            for (String line : text.split("\n")) {
+                String[] row = AccountFormat.parseLine(line);
+                if (row == null) {
+                    if (!line.trim().isEmpty()) bad++;
+                    continue;
+                }
+                if (AccountSheet.append(row[0], row[1], row[2], row[3])) {
+                    ok++;
+                    added.add(row);
+                } else {
+                    bad++;
+                }
+            }
+            final int fOk = ok;
+            final int fBad = bad;
+            List<String[]> fAdded = added;
+            runOnUiThread(() -> {
+                for (String[] row : fAdded) addFormattedRow(row);
+                appendLog(0, "formatter · " + fOk + " appended"
+                        + (fBad > 0 ? " · " + fBad + " skipped" : ""));
+                toast(fOk + " accounts formatted");
+            });
+        }, "lf-format").start();
+    }
+
+    private void addFormattedRow(String[] row) {
+        try {
+            JSONObject account = new JSONObject();
+            account.put("uid", row[0]);
+            account.put("password", row[1]);
+            account.put("twofa", row[2]);
+            account.put("cookies", row[3]);
+            account.put("status", "imported");
+            accounts.add(account);
+            accountList.addView(buildAccountRow(account), 0);
+            accountCount.setText(String.valueOf(accounts.size()));
+            accountEmpty.setVisibility(View.GONE);
+        } catch (Throwable ignored) {}
     }
 
     private void stopAllLanes() {

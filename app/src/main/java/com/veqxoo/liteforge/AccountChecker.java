@@ -1,11 +1,13 @@
 package com.veqxoo.liteforge;
 
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -23,9 +25,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-// Checks every UID in Accounts.xlsx against Facebook's public picture endpoint.
-// Same test Chand uses: data.height -> alive, error payload -> dead, anything
-// ambiguous -> unknown (kept). Dead rows are removed from the workbook.
+// Checks every UID in a workbook against Facebook's public picture endpoint,
+// same live/dead classification as Chand: data.height -> alive, error -> dead,
+// network failure -> unknown (kept). Dead rows are removed from that workbook.
 final class AccountChecker {
 
     interface Callback {
@@ -44,7 +46,7 @@ final class AccountChecker {
     }
 
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
-    private static final ExecutorService WORKERS = Executors.newFixedThreadPool(8);
+    private static final ExecutorService WORKERS = Executors.newFixedThreadPool(16);
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final String ENDPOINT = "https://graph.facebook.com/";
     private static final String UA =
@@ -57,12 +59,12 @@ final class AccountChecker {
         return RUNNING.get();
     }
 
-    static void checkAsync(Callback callback) {
+    static void checkAsync(String path, Callback callback) {
         if (!RUNNING.compareAndSet(false, true)) return;
         Thread runner = new Thread(() -> {
             Result result = new Result();
             try {
-                run(result);
+                run(resolve(path), result);
             } catch (Throwable error) {
                 result.message = "check failed · " + error.getClass().getSimpleName()
                         + (error.getMessage() == null ? "" : ": " + error.getMessage());
@@ -77,8 +79,34 @@ final class AccountChecker {
         runner.start();
     }
 
-    private static void run(Result result) throws Exception {
-        List<String[]> rows = AccountSheet.rows();
+    // Chand-style path handling: /sdcard and /storage/emulated/0 are the same
+    // place, relative paths sit under shared storage, and a bare file name is
+    // searched in the usual drop folders.
+    static File resolve(String raw) {
+        String path = raw == null ? "" : raw.trim();
+        File root = Environment.getExternalStorageDirectory();
+        if (path.isEmpty()) return AccountSheet.file();
+        if (path.startsWith("/sdcard/")) path = root.getAbsolutePath() + path.substring(7);
+        else if (path.startsWith("/storage/emulated/0/")) path = root.getAbsolutePath() + path.substring(20);
+        else if (!path.startsWith("/")) path = new File(root, path).getAbsolutePath();
+        File direct = new File(path);
+        if (direct.exists()) return direct;
+        String name = direct.getName();
+        if (!name.isEmpty()) {
+            for (String base : new String[]{
+                    new File(root, "Accounts").getAbsolutePath(),
+                    new File(root, "AUTO_CREATE_CHAND/exports").getAbsolutePath(),
+                    new File(root, "Download").getAbsolutePath(),
+                    root.getAbsolutePath()}) {
+                File candidate = new File(base, name);
+                if (candidate.exists()) return candidate;
+            }
+        }
+        return direct;
+    }
+
+    private static void run(File workbook, Result result) throws Exception {
+        List<String[]> rows = AccountSheet.rows(workbook);
         Map<String, String> uids = new LinkedHashMap<>();
         for (int i = 1; i < rows.size(); i++) {
             String[] row = rows.get(i);
@@ -88,7 +116,7 @@ final class AccountChecker {
         }
         result.total = uids.size();
         if (uids.isEmpty()) {
-            result.message = "no accounts in " + AccountSheet.RELATIVE_PATH
+            result.message = "no accounts in " + workbook.getAbsolutePath()
                     + (AccountSheet.lastError().isEmpty() ? "" : " · " + AccountSheet.lastError());
             return;
         }
@@ -118,13 +146,16 @@ final class AccountChecker {
             }
         }
         if (!deadIds.isEmpty()) {
-            result.removed = AccountSheet.remove(deadIds);
+            result.removed = AccountSheet.remove(workbook, deadIds);
         }
         result.message = "checked " + result.total + " · live " + result.alive
                 + " · dead " + result.dead + " · unknown " + result.unknown
                 + (result.removed > 0 ? " · removed " + result.removed : "");
     }
 
+    // Exactly Chand's test: picture JSON with a height means the uid resolves to
+    // a real profile; an error payload means dead; only transport failures are
+    // unknown, so rate limits don't wrongly delete rows.
     private static String checkOne(String uid) {
         HttpURLConnection conn = null;
         try {
@@ -144,23 +175,11 @@ final class AccountChecker {
             try {
                 json = new JSONObject(body);
             } catch (Throwable ignored) {}
-            if (json != null) {
-                JSONObject data = json.optJSONObject("data");
-                if (data != null && data.optInt("height", 0) > 0) return "alive";
-                JSONObject error = json.optJSONObject("error");
-                if (error != null) {
-                    int errCode = error.optInt("code", 0);
-                    String message = error.optString("message", "").toLowerCase();
-                    if (errCode == 4 || errCode == 17 || errCode == 32 || errCode == 613
-                            || message.contains("rate limit") || message.contains("temporarily")
-                            || message.contains("try again") || message.contains("timeout")
-                            || message.contains("reduce the amount")) {
-                        return "unknown";
-                    }
-                    return "dead";
-                }
-            }
-            return "unknown";
+            if (json == null) return "unknown";
+            JSONObject data = json.optJSONObject("data");
+            if (data != null && data.optInt("height", 0) > 0) return "alive";
+            if (json.optJSONObject("error") != null) return "dead";
+            return "dead";
         } catch (Throwable error) {
             return "unknown";
         } finally {

@@ -78,13 +78,21 @@ public final class AccountSheet {
     }
 
     public static List<String[]> rows() {
+        return rows(file());
+    }
+
+    public static List<String[]> rows(File target) {
         synchronized (LOCK) {
-            return readRows(file());
+            return readRows(target);
         }
     }
 
     // Deletes every row whose UID (first token) is in ids, in one atomic rewrite.
     public static int remove(Set<String> ids) {
+        return remove(file(), ids);
+    }
+
+    public static int remove(File target, Set<String> ids) {
         if (ids == null || ids.isEmpty()) return 0;
         Set<String> keys = new HashSet<>();
         for (String id : ids) {
@@ -94,7 +102,6 @@ public final class AccountSheet {
         }
         if (keys.isEmpty()) return 0;
         synchronized (LOCK) {
-            File target = file();
             List<String[]> rows = readRows(target);
             if (rows.size() <= 1) return 0;
             List<String[]> kept = new ArrayList<>();
@@ -123,13 +130,17 @@ public final class AccountSheet {
     }
 
     public static boolean append(String uid, String password, String twofa, String cookies) {
+        return append(file(), uid, password, twofa, cookies);
+    }
+
+    public static boolean append(File target, String uid, String password, String twofa,
+                                 String cookies) {
         String id = uid == null ? "" : uid.trim();
         if (id.isEmpty()) {
             lastError = "empty uid";
             return false;
         }
         synchronized (LOCK) {
-            File target = file();
             List<String[]> rows = readRows(target);
             if (rows.isEmpty()) rows.add(HEADER.clone());
             boolean updated = false;
