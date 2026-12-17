@@ -25,6 +25,8 @@ public final class LiteLane {
 
     public interface Listener {
         void onLaneFinished(int lane);
+
+        default void onLaneCrashed(int lane) {}
     }
 
     public static final int EV_FORM_READY = 1;
@@ -336,6 +338,7 @@ public final class LiteLane {
     private final long startedAt = System.currentTimeMillis();
 
     private WebView web;
+    private boolean crashed;
     private CookieManager cookies;
     private boolean tickScheduled;
     private boolean destroyed;
@@ -404,7 +407,7 @@ public final class LiteLane {
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setSupportMultipleWindows(false);
         settings.setUserAgentString(DESKTOP_UAS[Math.abs(lane) % DESKTOP_UAS.length]);
-        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         // The signup form is text/JS only; skipping image and media fetches shaves
         // seconds off every page. Checkpoint captchas re-enable images on demand.
         settings.setLoadsImagesAutomatically(false);
@@ -424,7 +427,21 @@ public final class LiteLane {
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                if (!destroyed) schedule(180);
+                if (!destroyed) schedule(300);
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view,
+                                               android.webkit.RenderProcessGoneDetail detail) {
+                if (!destroyed) {
+                    destroyed = true;
+                    crashed = true;
+                    state = S_DONE;
+                    handler.removeCallbacksAndMessages(null);
+                    log("renderer crashed · respawning");
+                    if (listener != null) listener.onLaneCrashed(lane);
+                }
+                return true;
             }
 
             @Override
@@ -481,8 +498,10 @@ public final class LiteLane {
         handler.removeCallbacksAndMessages(null);
         if (web != null) {
             try {
-                web.stopLoading();
-                web.loadUrl("about:blank");
+                if (!crashed) {
+                    web.stopLoading();
+                    web.loadUrl("about:blank");
+                }
                 web.destroy();
             } catch (Throwable ignored) {}
             web = null;

@@ -840,7 +840,7 @@ void recordAccount(int lane, const Identity& identity, const Mailbox& mailbox,
 void workerLoop(int index) {
     while (g_running.load()) {
         if (g_created.load() >= g_target) break;
-        if (g_attempts.load() >= g_target * 3 + 3) break;
+        if (g_attempts.load() >= g_target * 10 + 10) break;
 
         Identity identity = makeIdentity();
         if (!g_fixedPassword.empty()) identity.password = g_fixedPassword;
@@ -858,7 +858,7 @@ void workerLoop(int index) {
             mailOk = createMailbox(mailbox);
             if (!mailOk && g_running.load()) {
                 callLog(lane, "mailbox busy · retrying");
-                sleepInterruptible(1800 + mailTry * 1200 + rnd(700));
+                sleepInterruptible(900 + mailTry * 600 + rnd(400));
             }
         }
         if (!mailOk) {
@@ -980,7 +980,8 @@ Java_com_veqxoo_liteforge_NativeEngine_start(JNIEnv* env, jclass clazz,
     if (g_activeWorkers.load() > 0) return -1;
     g_fixedPassword = fixedPassword == nullptr ? "" : fromJava(env, fixedPassword);
 
-    g_workers = std::max(1, std::min(12, static_cast<int>(workers)));
+    g_workers = std::max(1, std::min(16, static_cast<int>(workers)));
+    g_workers = std::min(g_workers, std::max(1, static_cast<int>(target)));
     g_target = std::max(1, std::min(9999999, static_cast<int>(target)));
     g_otpSeconds = std::max(30, std::min(900, static_cast<int>(otpSeconds)));
 

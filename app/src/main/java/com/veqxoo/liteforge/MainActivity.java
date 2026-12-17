@@ -199,7 +199,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
 
     private void startRun() {
         if (running) return;
-        int workers = clamp(parseInt(workersInput, 1), 1, 12);
+        int workers = clamp(parseInt(workersInput, 1), 1, 16);
         int target = clamp(parseInt(targetInput, 10), 1, 9999999);
         int otp = clamp(parseInt(otpInput, 240), 30, 900);
         String fixedPassword = passwordInput.getText().toString().trim();
@@ -338,12 +338,21 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         lanes.put(lane, liteLane);
         if (profileName != null) profileNames.put(lane, profileName);
 
-        liteLane.start();
-        WebView view = liteLane.getView();
-        if (view != null) {
-            laneHost.addView(view, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT));
+        try {
+            liteLane.start();
+            WebView view = liteLane.getView();
+            if (view != null) {
+                laneHost.addView(view, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+        } catch (Throwable error) {
+            appendLog(lane, "lane create failed · " + error.getClass().getSimpleName());
+            try {
+                NativeEngine.laneEvent(lane, LiteLane.EV_FAILED, "lane create failed");
+            } catch (Throwable ignored) {}
+            removeLane(lane);
+            return;
         }
         lanePlaceholder.setVisibility(View.GONE);
         selectLane(lane);
@@ -404,6 +413,15 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
 
     @Override
     public void onLaneFinished(int lane) {
+        removeLane(lane);
+    }
+
+    @Override
+    public void onLaneCrashed(int lane) {
+        appendLog(lane, "lane crashed · engine will retry");
+        try {
+            NativeEngine.laneEvent(lane, LiteLane.EV_FAILED, "renderer crashed");
+        } catch (Throwable ignored) {}
         removeLane(lane);
     }
 
