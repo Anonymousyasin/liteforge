@@ -210,11 +210,15 @@ std::string randomLogin(int length) {
 }
 
 std::string randomPassword(int length) {
-    static const char chars[] =
-            "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$";
+    static const char letters[] = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ";
+    static const char alnum[] = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     std::string out;
     out.reserve(length);
-    for (int i = 0; i < length; i++) out += chars[rnd(static_cast<int>(sizeof(chars) - 1))];
+    for (int i = 0; i < length; i++) {
+        out += i == 0 ? letters[rnd(static_cast<int>(sizeof(letters) - 1))]
+                      : alnum[rnd(static_cast<int>(sizeof(alnum) - 1))];
+    }
+    out += static_cast<char>('2' + rnd(8));
     return out;
 }
 
@@ -448,59 +452,229 @@ bool createMailbox(Mailbox& mailbox) {
 std::vector<std::string> messageIds(const std::string& body) {
     std::vector<std::string> ids;
     size_t pos = 0;
-    while ((pos = body.find("\"id\":\"", pos)) != std::string::npos) {
-        size_t start = pos + 6;
-        size_t end = start;
-        while (end < body.size() && std::isxdigit(static_cast<unsigned char>(body[end]))) end++;
-        if (end - start == 24 && end < body.size() && body[end] == '"') {
+    while ((pos = body.find("\"id\"", pos)) != std::string::npos) {
+        size_t i = pos + 4;
+        while (i < body.size() && (body[i] == ' ' || body[i] == '\t' || body[i] == '\n')) i++;
+        if (i >= body.size() || body[i] != ':') { pos = i; continue; }
+        i++;
+        while (i < body.size() && (body[i] == ' ' || body[i] == '\t' || body[i] == '\n')) i++;
+        if (i >= body.size() || body[i] != '"') { pos = i; continue; }
+        i++;
+        size_t start = i;
+        while (i < body.size() && std::isxdigit(static_cast<unsigned char>(body[i]))) i++;
+        if (i - start == 24 && i < body.size() && body[i] == '"') {
             ids.push_back(body.substr(start, 24));
         }
-        pos = start;
+        pos = i;
     }
     return ids;
 }
 
-std::string extractCode(const std::string& raw) {
-    std::string text = lower(raw);
-    size_t pos = 0;
-    while ((pos = text.find("code", pos)) != std::string::npos) {
-        size_t end = std::min(text.size(), pos + 140);
-        size_t i = pos + 4;
-        while (i < end) {
-            if (std::isdigit(static_cast<unsigned char>(text[i]))) {
-                size_t j = i;
-                while (j < end && std::isdigit(static_cast<unsigned char>(text[j]))) j++;
-                size_t length = j - i;
-                if (length == 5 || length == 6 || length == 8) {
-                    return text.substr(i, length);
-                }
-                i = j;
-            } else {
-                i++;
-            }
+std::string jsonUnescape(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) {
+        char c = raw[i];
+        if (c != '\\' || i + 1 >= raw.size()) {
+            out += c;
+            continue;
         }
-        pos += 4;
+        char n = raw[++i];
+        switch (n) {
+            case 'n': out += '\n'; break;
+            case 'r': out += '\r'; break;
+            case 't': out += '\t'; break;
+            case 'b': out += '\b'; break;
+            case 'f': out += '\f'; break;
+            case 'u': {
+                if (i + 4 < raw.size()) {
+                    unsigned int cp = 0;
+                    bool ok = true;
+                    for (int k = 1; k <= 4; ++k) {
+                        char h = raw[i + k];
+                        cp <<= 4;
+                        if (h >= '0' && h <= '9') cp |= static_cast<unsigned int>(h - '0');
+                        else if (h >= 'a' && h <= 'f') cp |= static_cast<unsigned int>(h - 'a' + 10);
+                        else if (h >= 'A' && h <= 'F') cp |= static_cast<unsigned int>(h - 'A' + 10);
+                        else { ok = false; break; }
+                    }
+                    if (ok) {
+                        i += 4;
+                        if (cp < 0x80) {
+                            out += static_cast<char>(cp);
+                        } else if (cp < 0x800) {
+                            out += static_cast<char>(0xC0 | (cp >> 6));
+                            out += static_cast<char>(0x80 | (cp & 0x3F));
+                        } else {
+                            out += static_cast<char>(0xE0 | (cp >> 12));
+                            out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+                            out += static_cast<char>(0x80 | (cp & 0x3F));
+                        }
+                        break;
+                    }
+                }
+                break;
+            }
+            default: out += n; break;
+        }
     }
+    return out;
+}
 
-    for (size_t i = 0; i < text.size();) {
+std::string jsonStringField(const std::string& json, const std::string& key) {
+    std::string needle = "\"" + key + "\":\"";
+    size_t start = json.find(needle);
+    if (start == std::string::npos) {
+        needle = "\"" + key + "\": \"";
+        start = json.find(needle);
+        if (start == std::string::npos) return "";
+    }
+    start += needle.size();
+    std::string raw;
+    for (size_t i = start; i < json.size(); ++i) {
+        char c = json[i];
+        if (c == '\\' && i + 1 < json.size()) {
+            raw += c;
+            raw += json[++i];
+            continue;
+        }
+        if (c == '"') break;
+        raw += c;
+    }
+    return jsonUnescape(raw);
+}
+
+std::string htmlToText(const std::string& html) {
+    std::string lowerHtml = lower(html);
+    std::string out;
+    out.reserve(html.size());
+    size_t i = 0;
+    while (i < html.size()) {
+        if (lowerHtml.compare(i, 6, "<style") == 0 || lowerHtml.compare(i, 7, "<script") == 0) {
+            bool isStyle = lowerHtml.compare(i, 6, "<style") == 0;
+            std::string closeTag = isStyle ? "</style" : "</script";
+            size_t end = lowerHtml.find(closeTag, i);
+            if (end == std::string::npos) break;
+            i = end + closeTag.size();
+            while (i < html.size() && html[i] != '>') i++;
+            if (i < html.size()) i++;
+            out += ' ';
+            continue;
+        }
+        if (html[i] == '<') {
+            size_t end = html.find('>', i);
+            if (end == std::string::npos) break;
+            i = end + 1;
+            out += ' ';
+            continue;
+        }
+        out += html[i++];
+    }
+    return out;
+}
+
+std::string stripUrls(std::string text) {
+    size_t pos = 0;
+    while ((pos = text.find("http", pos)) != std::string::npos) {
+        size_t end = pos;
+        while (end < text.size()) {
+            unsigned char ch = static_cast<unsigned char>(text[end]);
+            if (std::isspace(ch) || text[end] == '"' || text[end] == '<' || text[end] == ')' ||
+                text[end] == '>') {
+                break;
+            }
+            end++;
+        }
+        text.erase(pos, end - pos);
+    }
+    return text;
+}
+
+// Accepts contiguous 5-8 digits or spaced/hyphen-grouped ones ("123 456", "123-456").
+std::string digitsCodeInWindow(const std::string& text, size_t from, size_t to) {
+    size_t limit = std::min(to, text.size());
+    size_t i = from;
+    while (i < limit) {
         if (!std::isdigit(static_cast<unsigned char>(text[i]))) {
             i++;
             continue;
         }
+        std::string digits;
+        size_t lastDigit = i;
         size_t j = i;
-        while (j < text.size() && std::isdigit(static_cast<unsigned char>(text[j]))) j++;
-        size_t length = j - i;
-        if (length == 5 || length == 6 || length == 8) {
-            return text.substr(i, length);
+        while (j < limit) {
+            char c = text[j];
+            if (std::isdigit(static_cast<unsigned char>(c))) {
+                if (digits.size() >= 9) break;
+                digits += c;
+                lastDigit = j;
+                j++;
+            } else if ((c == ' ' || c == '-' || c == '\t') && j + 1 < limit &&
+                       std::isdigit(static_cast<unsigned char>(text[j + 1])) &&
+                       digits.size() < 8) {
+                j++;
+            } else {
+                break;
+            }
         }
-        i = j;
+        if (digits.size() >= 5 && digits.size() <= 8) {
+            if (digits.size() == 8 &&
+                ((digits.compare(0, 2, "19") == 0) || (digits.compare(0, 2, "20") == 0))) {
+                i = lastDigit + 1;
+                continue;
+            }
+            return digits;
+        }
+        i = lastDigit + 1;
     }
     return "";
 }
 
+std::string codeFromText(const std::string& rawText) {
+    std::string text = stripUrls(rawText);
+    std::string lowText = lower(text);
+    static const char* keys[] = {"code", "confirmation", "confirm", "verify",
+                                 "verification", "security", "enter", "otp"};
+    for (const char* key : keys) {
+        size_t keyLen = std::strlen(key);
+        size_t pos = 0;
+        while ((pos = lowText.find(key, pos)) != std::string::npos) {
+            size_t from = pos > 60 ? pos - 60 : 0;
+            size_t to = std::min(text.size(), pos + keyLen + 180);
+            std::string found = digitsCodeInWindow(text, from, to);
+            if (!found.empty()) return found;
+            pos += keyLen;
+        }
+    }
+    return digitsCodeInWindow(text, 0, text.size());
+}
+
+std::string extractCode(const std::string& raw) {
+    std::string plain = jsonStringField(raw, "text");
+    std::string subject = jsonStringField(raw, "subject");
+    std::string intro = jsonStringField(raw, "intro");
+    std::string combined = plain + "\n" + subject + "\n" + intro;
+    if (!combined.empty()) {
+        std::string code = codeFromText(combined);
+        if (!code.empty()) return code;
+    }
+    std::string htmlText = jsonUnescape(jsonStringField(raw, "html"));
+    if (htmlText.empty()) {
+        std::string marker = "\"html\":[";
+        size_t start = raw.find(marker);
+        if (start != std::string::npos) {
+            htmlText = jsonUnescape(raw.substr(start + marker.size()));
+        }
+    }
+    std::string stripped = htmlToText(htmlText);
+    if (stripped.empty()) stripped = htmlToText(jsonUnescape(raw));
+    return codeFromText(stripped);
+}
+
 std::string pollCode(Mailbox& mailbox, int timeoutSeconds) {
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
-    std::set<std::string> seen;
+    std::set<std::string> checked;
+    int waitMs = 250;
     while (g_running.load() && std::chrono::steady_clock::now() < deadline) {
         std::string response = callHttp("GET", "https://api.mail.tm/messages?page=1",
                                         "", mailbox.token);
@@ -510,34 +684,35 @@ std::string pollCode(Mailbox& mailbox, int timeoutSeconds) {
         if (status == 200) {
             std::string body = response.substr(split + 1);
             for (const std::string& id : messageIds(body)) {
-                if (seen.count(id)) continue;
-                seen.insert(id);
+                if (checked.count(id)) continue;
                 std::string message = callHttp("GET", "https://api.mail.tm/messages/" + id,
                                                "", mailbox.token);
                 size_t cut = message.find('\n');
                 int codeStatus = cut == std::string::npos ? 0
                         : std::atoi(message.substr(0, cut).c_str());
-                if (codeStatus != 200) continue;
-                std::string full = message.substr(cut + 1);
-                std::string low = lower(full);
-                if (low.find("facebook") == std::string::npos
-                        && low.find("meta") == std::string::npos) {
-                    continue;
+                if (codeStatus == 200) {
+                    checked.insert(id);
+                    std::string full = message.substr(cut + 1);
+                    std::string code = extractCode(full);
+                    if (!code.empty()) {
+                        {
+                            std::lock_guard<std::mutex> lock(g_codesMutex);
+                            g_seenCodes.insert(code);
+                        }
+                        LOGI("otp %s from %s", code.c_str(), id.c_str());
+                        return code;
+                    }
+                    LOGI("message %s had no extractable code", id.c_str());
+                } else if (codeStatus == 429) {
+                    break;
                 }
-                std::string code = extractCode(full);
-                if (code.empty()) continue;
-                {
-                    std::lock_guard<std::mutex> lock(g_codesMutex);
-                    if (g_seenCodes.count(code)) continue;
-                    g_seenCodes.insert(code);
-                }
-                return code;
             }
         } else if (status == 429) {
-            sleepInterruptible(3000);
+            sleepInterruptible(1500);
             continue;
         }
-        sleepInterruptible(1200);
+        sleepInterruptible(waitMs);
+        if (waitMs < 700) waitMs += 150;
     }
     return "";
 }

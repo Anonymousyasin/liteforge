@@ -44,11 +44,12 @@ public final class LiteLane {
     private static final int S_COMBO_OPEN = 2;
     private static final int S_COMBO_PICK = 3;
     private static final int S_COMBO_VERIFY = 4;
-    private static final int S_SUBMIT = 5;
-    private static final int S_SUBMIT_WAIT = 6;
-    private static final int S_CONFIRM_WAIT = 7;
-    private static final int S_CODE_WAIT = 8;
-    private static final int S_DONE = 9;
+    private static final int S_VERIFY = 5;
+    private static final int S_SUBMIT = 6;
+    private static final int S_SUBMIT_WAIT = 7;
+    private static final int S_CONFIRM_WAIT = 8;
+    private static final int S_CODE_WAIT = 9;
+    private static final int S_DONE = 10;
 
     private static final String[] COMBO_LABELS = {
             "Select day", "Select month", "Select year", "Gender"
@@ -58,59 +59,165 @@ public final class LiteLane {
             "(function(){var e=document.querySelector('input[autocomplete=\"given-name\"]');"
                     + "return e?'1':'0';})()";
 
+    // Finds each signup field by attribute first, then by visible position, fills it with
+    // execCommand insertText (real React/FB event path) with a native-setter fallback,
+    // then returns the actual DOM values so Java can verify every field took.
     private static final String FILL_TEXT_JS =
             "(function(p){"
-                    + "var set=function(sel,v){var el=document.querySelector(sel);if(!el)return false;"
+                    + "var vis=function(e){return !!e&&!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);};"
+                    + "var low=function(s){return String(s||'').toLowerCase();};"
+                    + "var attrs=function(e){return low(e.getAttribute('autocomplete'))+' '+low(e.name)+' '+low(e.id)+' '+low(e.getAttribute('aria-label'))+' '+low(e.placeholder);};"
+                    + "var inputs=[].slice.call(document.querySelectorAll('input')).filter(vis);"
+                    + "var pick=function(kind){"
+                    + "var match=function(e){var a=attrs(e);var t=low(e.type);"
+                    + "if(kind==='first')return a.indexOf('given-name')>=0||a.indexOf('first')>=0||a.indexOf('fname')>=0;"
+                    + "if(kind==='last')return a.indexOf('family-name')>=0||a.indexOf('last')>=0||a.indexOf('lname')>=0||a.indexOf('surname')>=0;"
+                    + "if(kind==='email')return a.indexOf('email')>=0||t==='email'||a.indexOf('reg_email')>=0||a.indexOf('mobile')>=0;"
+                    + "if(kind==='password')return a.indexOf('new-password')>=0||t==='password'||a.indexOf('pass')>=0;"
+                    + "return false;};"
+                    + "var list=inputs.filter(match);if(list.length)return list[0];"
+                    + "var texts=inputs.filter(function(e){var t=low(e.type);return t==='text'||t==='email'||t==='tel'||t==='password'||t==='';});"
+                    + "if(kind==='first'&&texts.length>=1)return texts[0];"
+                    + "if(kind==='last'&&texts.length>=2)return texts[1];"
+                    + "if(kind==='password'){var pw=inputs.filter(function(e){return low(e.type)==='password';});return pw.length?pw[pw.length-1]:null;}"
+                    + "if(kind==='email'){var em=texts.filter(function(e){return low(e.type)==='email';});if(em.length)return em[0];if(texts.length>=3)return texts[2];}"
+                    + "return null;};"
+                    + "var set=function(el,v){"
+                    + "if(!el)return false;"
                     + "try{el.focus();}catch(e){}"
-                    + "var proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
-                    + "var d=Object.getOwnPropertyDescriptor(proto,'value');"
-                    + "if(d&&d.set)d.set.call(el,v);else el.value=v;"
-                    + "try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:v}));}catch(e){el.dispatchEvent(new Event('input',{bubbles:true}));}"
-                    + "el.dispatchEvent(new Event('change',{bubbles:true}));"
-                    + "try{el.dispatchEvent(new FocusEvent('blur',{bubbles:true}));}catch(e){}"
+                    + "try{el.setSelectionRange(0,String(el.value||'').length);}catch(e){}"
+                    + "try{el.select();}catch(e){}"
+                    + "var done=false;"
+                    + "try{done=document.execCommand('insertText',false,v);}catch(e){}"
+                    + "if(!done||el.value!==v){"
+                    + "try{var d=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value');if(d&&d.set)d.set.call(el,v);else el.value=v;}catch(e){el.value=v;}"
+                    + "try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:v}));}catch(e){try{el.dispatchEvent(new Event('input',{bubbles:true}));}catch(e2){}}"
+                    + "}"
+                    + "try{el.dispatchEvent(new Event('change',{bubbles:true}));}catch(e){}"
+                    + "try{el.blur();}catch(e){}"
                     + "return el.value===v;};"
-                    + "var out={};"
-                    + "out.first=set('input[autocomplete=\"given-name\"]',p.first);"
-                    + "out.last=set('input[autocomplete=\"family-name\"]',p.last);"
-                    + "out.email=set('input[autocomplete=\"email\"]',p.email);"
-                    + "out.password=set('input[autocomplete=\"new-password\"]',p.password);"
-                    + "var em=document.querySelector('input[autocomplete=\"email\"]');"
-                    + "out.emailValue=em?em.value:'';"
+                    + "var f=pick('first'),l=pick('last'),em=pick('email'),pw=pick('password');"
+                    + "var out={first:set(f,p.first),last:set(l,p.last),email:set(em,p.email),password:set(pw,p.password)};"
+                    + "out.firstValue=f?String(f.value||''):'';"
+                    + "out.lastValue=l?String(l.value||''):'';"
+                    + "out.emailValue=em?String(em.value||''):'';"
+                    + "out.passwordValue=pw?String(pw.value||''):'';"
                     + "return JSON.stringify(out);"
                     + "})(PAYLOAD)";
 
+    private static final String VERIFY_FORM_JS =
+            "(function(){"
+                    + "var vis=function(e){return !!e&&!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);};"
+                    + "var low=function(s){return String(s||'').toLowerCase();};"
+                    + "var attrs=function(e){return low(e.getAttribute('autocomplete'))+' '+low(e.name)+' '+low(e.id)+' '+low(e.getAttribute('aria-label'))+' '+low(e.placeholder);};"
+                    + "var inputs=[].slice.call(document.querySelectorAll('input')).filter(vis);"
+                    + "var pick=function(kind){"
+                    + "var match=function(e){var a=attrs(e);var t=low(e.type);"
+                    + "if(kind==='first')return a.indexOf('given-name')>=0||a.indexOf('first')>=0||a.indexOf('fname')>=0;"
+                    + "if(kind==='last')return a.indexOf('family-name')>=0||a.indexOf('last')>=0||a.indexOf('lname')>=0||a.indexOf('surname')>=0;"
+                    + "if(kind==='email')return a.indexOf('email')>=0||t==='email'||a.indexOf('reg_email')>=0||a.indexOf('mobile')>=0;"
+                    + "if(kind==='password')return a.indexOf('new-password')>=0||t==='password'||a.indexOf('pass')>=0;"
+                    + "return false;};"
+                    + "var list=inputs.filter(match);if(list.length)return list[0];"
+                    + "var texts=inputs.filter(function(e){var t=low(e.type);return t==='text'||t==='email'||t==='tel'||t==='password'||t==='';});"
+                    + "if(kind==='first'&&texts.length>=1)return texts[0];"
+                    + "if(kind==='last'&&texts.length>=2)return texts[1];"
+                    + "if(kind==='password'){var pw=inputs.filter(function(e){return low(e.type)==='password';});return pw.length?pw[pw.length-1]:null;}"
+                    + "if(kind==='email'){var em=texts.filter(function(e){return low(e.type)==='email';});if(em.length)return em[0];if(texts.length>=3)return texts[2];}"
+                    + "return null;};"
+                    + "var f=pick('first'),l=pick('last'),em=pick('email'),pw=pick('password');"
+                    + "return JSON.stringify({first:f?String(f.value||''):'',last:l?String(l.value||''):'',email:em?String(em.value||''):'',password:pw?String(pw.value||''):''});"
+                    + "})()";
+
+    // Native <select> detected -> "native"; custom dropdown opened with a single click -> "1".
     private static final String OPEN_COMBO_JS =
-            "(function(label){"
-                    + "var el=document.querySelector('[aria-label=\"'+label+'\"]');"
-                    + "if(!el)return '0';"
-                    + "var fire=function(t){var C=t.indexOf('pointer')===0?PointerEvent:MouseEvent;"
-                    + "el.dispatchEvent(new C(t,{bubbles:true,cancelable:true,view:window,button:0}));};"
-                    + "['pointerdown','mousedown','pointerup','mouseup','click'].forEach(fire);"
+            "(function(label,mode){"
+                    + "var norm=function(t){return String(t||'').replace(/\\s+/g,' ').trim().toLowerCase();};"
+                    + "var vis=function(e){return !!e&&!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);};"
+                    + "var ll=label.toLowerCase();"
+                    + "var kind=ll.indexOf('day')>=0?'day':ll.indexOf('month')>=0?'month':ll.indexOf('year')>=0?'year':'gender';"
+                    + "var sels=[].slice.call(document.querySelectorAll('select'));"
+                    + "for(var i=0;i<sels.length;i++){var s=sels[i];var a=norm(s.getAttribute('aria-label')+' '+s.name+' '+s.id);var ok=false;"
+                    + "if(kind==='day')ok=a.indexOf('day')>=0;"
+                    + "else if(kind==='month')ok=a.indexOf('month')>=0;"
+                    + "else if(kind==='year')ok=a.indexOf('year')>=0;"
+                    + "else ok=a.indexOf('sex')>=0||a.indexOf('gender')>=0;"
+                    + "if(ok)return 'native';}"
+                    + "var all=[].slice.call(document.querySelectorAll('[aria-label]'));"
+                    + "var el=all.find(function(e){return norm(e.getAttribute('aria-label'))===norm(label)&&vis(e);})"
+                    + "||all.find(function(e){return norm(e.getAttribute('aria-label'))===norm(label);});"
+                    + "if(!el)return 'missing';"
+                    + "try{el.scrollIntoView({block:'center'});}catch(e){}"
+                    + "try{el.focus({preventScroll:true});}catch(e){}"
+                    + "if(mode===1){['pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){var C=t.indexOf('pointer')===0?PointerEvent:MouseEvent;try{el.dispatchEvent(new C(t,{bubbles:true,cancelable:true,view:window,button:0}));}catch(e){}});}"
+                    + "else{try{el.click();}catch(e){}}"
                     + "return '1';"
-                    + "})(LABEL)";
+                    + "})(LABEL,MODE)";
 
     private static final String PICK_OPTION_JS =
-            "(function(want){"
-                    + "var norm=function(t){return String(t||'').replace(/\\s+/g,' ').trim().toLowerCase();};"
-                    + "var vis=function(e){return !!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);};"
-                    + "var w=norm(want);"
-                    + "var opts=[].slice.call(document.querySelectorAll('[role=option]')).filter(vis);"
-                    + "var el=opts.find(function(o){return norm(o.innerText)===w;})"
-                    + "||opts.find(function(o){return norm(o.innerText).indexOf(w)===0;})"
-                    + "||opts.find(function(o){return norm(o.innerText).indexOf(w)>=0;});"
-                    + "if(!el)return 'miss';"
-                    + "var fire=function(t){var C=t.indexOf('pointer')===0?PointerEvent:MouseEvent;"
-                    + "el.dispatchEvent(new C(t,{bubbles:true,cancelable:true,view:window,button:0}));};"
-                    + "['pointerdown','mousedown','pointerup','mouseup','click'].forEach(fire);"
+            "(function(want,label,mode){"
+                    + "var norm=function(t){return String(t||'').replace(/\\s+/g,' ').trim();};"
+                    + "var low=function(t){return norm(t).toLowerCase();};"
+                    + "var vis=function(e){return !!e&&!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);};"
+                    + "var ll=label.toLowerCase();"
+                    + "var kind=ll.indexOf('day')>=0?'day':ll.indexOf('month')>=0?'month':ll.indexOf('year')>=0?'year':'gender';"
+                    + "var w=low(want);"
+                    + "var match=function(text){var t=low(text);if(!t)return 0;if(t===w)return 3;if(t.indexOf(w)===0)return 2;if(w.indexOf(t)===0&&t.length>1)return 2;if(t.indexOf(w)>=0)return 1;return 0;};"
+                    + "var sels=[].slice.call(document.querySelectorAll('select'));"
+                    + "for(var i=0;i<sels.length;i++){var s=sels[i];var a=low(s.getAttribute('aria-label')+' '+s.name+' '+s.id);var ok=false;"
+                    + "if(kind==='day')ok=a.indexOf('day')>=0;"
+                    + "else if(kind==='month')ok=a.indexOf('month')>=0;"
+                    + "else if(kind==='year')ok=a.indexOf('year')>=0;"
+                    + "else ok=a.indexOf('sex')>=0||a.indexOf('gender')>=0;"
+                    + "if(!ok)continue;"
+                    + "var opts=[].slice.call(s.options||[]);var best=null,bs=0;"
+                    + "for(var j=0;j<opts.length;j++){var o=opts[j];var sc=Math.max(match(o.text),match(o.value));if(sc>bs){bs=sc;best=o;}}"
+                    + "if(best){try{best.selected=true;}catch(e){}s.value=best.value;"
+                    + "try{s.dispatchEvent(new Event('input',{bubbles:true}));}catch(e){}"
+                    + "try{s.dispatchEvent(new Event('change',{bubbles:true}));}catch(e){}"
+                    + "return 'ok';}}"
+                    + "var radios=kind==='gender'?[].slice.call(document.querySelectorAll('input[type=radio],input[type=checkbox]')):[];"
+                    + "for(var r=0;r<radios.length;r++){var rb=radios[r];var txt=rb.getAttribute('aria-label')||'';"
+                    + "if(!txt&&rb.id){var lb=document.querySelector('label[for=\"'+rb.id+'\"]');if(lb)txt=lb.innerText||lb.textContent||'';}"
+                    + "if(!txt&&rb.closest){var cl=rb.closest('label');if(cl)txt=cl.innerText||cl.textContent||'';}"
+                    + "if(match(txt)>=2){try{rb.click();}catch(e){}try{rb.dispatchEvent(new Event('change',{bubbles:true}));}catch(e){}return 'ok';}}"
+                    + "var sel='[role=option],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[data-value]';"
+                    + "var cands=[].slice.call(document.querySelectorAll(sel)).filter(function(e){if(!vis(e))return false;var t=norm(e.innerText||e.textContent||'');return t.length>0&&t.length<40;});"
+                    + "var extra=[].slice.call(document.querySelectorAll('div,span,li,a')).filter(function(e){if(!vis(e))return false;var t=norm(e.innerText||e.textContent||'');if(!t||t.length>=40)return false;var p=e.parentElement;if(!p)return false;var pr=p.getAttribute('role')||'';return pr==='listbox'||pr==='menu'||pr==='dialog';});"
+                    + "var pool=cands.concat(extra);"
+                    + "var best2=null,bs2=0;"
+                    + "for(var k=0;k<pool.length;k++){var sc2=match(pool[k].innerText||pool[k].textContent||'');if(sc2>bs2){bs2=sc2;best2=pool[k];}}"
+                    + "if(!best2)return 'miss';"
+                    + "try{best2.scrollIntoView({block:'center'});}catch(e){}"
+                    + "if(mode===1){['pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){var C=t.indexOf('pointer')===0?PointerEvent:MouseEvent;try{best2.dispatchEvent(new C(t,{bubbles:true,cancelable:true,view:window,button:0}));}catch(e){}});}"
+                    + "else{try{best2.click();}catch(e){}}"
                     + "return 'ok';"
-                    + "})(WANT)";
+                    + "})(WANT,LABEL,MODE)";
 
     private static final String READ_COMBO_JS =
             "(function(label){"
-                    + "var el=document.querySelector('[aria-label=\"'+label+'\"]');"
+                    + "var norm=function(t){return String(t||'').replace(/\\s+/g,' ').trim();};"
+                    + "var low=function(t){return norm(t).toLowerCase();};"
+                    + "var ll=label.toLowerCase();"
+                    + "var kind=ll.indexOf('day')>=0?'day':ll.indexOf('month')>=0?'month':ll.indexOf('year')>=0?'year':'gender';"
+                    + "var sels=[].slice.call(document.querySelectorAll('select'));"
+                    + "for(var i=0;i<sels.length;i++){var s=sels[i];var a=low(s.getAttribute('aria-label')+' '+s.name+' '+s.id);var ok=false;"
+                    + "if(kind==='day')ok=a.indexOf('day')>=0;"
+                    + "else if(kind==='month')ok=a.indexOf('month')>=0;"
+                    + "else if(kind==='year')ok=a.indexOf('year')>=0;"
+                    + "else ok=a.indexOf('sex')>=0||a.indexOf('gender')>=0;"
+                    + "if(ok&&s.selectedIndex>=0&&s.options[s.selectedIndex]){var ot=norm(s.options[s.selectedIndex].text);if(ot&&low(ot).indexOf('select')!==0)return ot;}}"
+                    + "var radios=kind==='gender'?[].slice.call(document.querySelectorAll('input[type=radio],input[type=checkbox]')):[];"
+                    + "for(var r=0;r<radios.length;r++){var rb=radios[r];if(!rb.checked)continue;var txt=rb.getAttribute('aria-label')||'';"
+                    + "if(!txt&&rb.id){var lb=document.querySelector('label[for=\"'+rb.id+'\"]');if(lb)txt=lb.innerText||lb.textContent||'';}"
+                    + "if(!txt&&rb.closest){var cl=rb.closest('label');if(cl)txt=cl.innerText||cl.textContent||'';}"
+                    + "if(txt&&low(txt).length<30)return norm(txt);}"
+                    + "var all=[].slice.call(document.querySelectorAll('[aria-label]'));"
+                    + "var el=all.find(function(e){return low(e.getAttribute('aria-label'))===low(label);});"
                     + "if(!el)return '';"
-                    + "var lines=(el.innerText||'').split('\\n').map(function(s){return s.trim();}).filter(Boolean);"
-                    + "return lines.length?lines[lines.length-1]:'';"
+                    + "var lines=String(el.innerText||el.textContent||'').split('\\n').map(norm).filter(Boolean);"
+                    + "if(lines.length)return lines[lines.length-1];"
+                    + "return norm(el.getAttribute('data-value')||el.value||'');"
                     + "})(LABEL)";
 
     private static final String SUBMIT_JS =
@@ -146,12 +253,12 @@ public final class LiteLane {
                     + "var codeEl=document.querySelector('input[autocomplete=\"one-time-code\"],input[placeholder*=\"confirmation code\" i],input[aria-label*=\"confirmation code\" i],input[name=\"code\"]');"
                     + "var href=location.href.toLowerCase();"
                     + "var confirm=!!codeEl||/confirmation code|confirm your account|confirm your email|enter the code|enter code|enter confirmation|we sent .{0,24}code|6-digit code|security code/.test(low)||/confirmemail|checkpoint/.test(href);"
-                    + "var errPat=/please (enter|choose|select|provide)|is required|enter your name|enter a valid|must (be|enter|choose|select)|already in use|something went wrong|try again later|incorrect|invalid|wrong code|too many/i;"
+                    + "var errPat=/please (enter|choose|select|provide|try)|is required|enter your name|enter a valid|must (be|enter|choose|select)|already in use|something went wrong|try again later|incorrect|invalid|wrong code|too many/i;"
                     + "var alert='';"
                     + "var nodes=[].slice.call(document.querySelectorAll('[role=alert],[aria-invalid=\"true\"],[data-sigil=\"error\"]')).filter(vis);"
                     + "for(var i=0;i<nodes.length&&!alert;i++){var t=norm(nodes[i].innerText||nodes[i].getAttribute('aria-label')||'');if(t.length>1&&t.length<220&&errPat.test(t))alert=t.toLowerCase();}"
                     + "if(!alert){var leaf=[].slice.call(document.querySelectorAll('div,span,p')).filter(function(e){return vis(e)&&e.children.length===0&&e.innerText&&e.innerText.length<180&&errPat.test(e.innerText);});if(leaf.length)alert=norm(leaf[0].innerText).toLowerCase();}"
-                    + "var m=low.match(/(?:incorrect|wrong code|invalid code|already in use|too many|something went wrong|try again later|couldn't complete|could not complete)[^\\n]{0,110}/);"
+                    + "var m=low.match(/(?:incorrect|wrong code|invalid|already in use|too many|something went wrong|try again later|couldn't complete|could not complete)[^\\n]{0,110}/);"
                     + "var phrase=m?m[0].trim():'';"
                     + "var btn=[].slice.call(document.querySelectorAll('button,[role=button],input[type=submit]')).filter(vis).find(function(e){var t=norm(e.innerText||e.value||'').toLowerCase();return t==='submit'||/^(sign ?up|create( a)?( new)? account|create account|get started)$/.test(t);});"
                     + "var dis=btn?(btn.disabled===true||btn.getAttribute('aria-disabled')==='true'):false;"
@@ -160,28 +267,34 @@ public final class LiteLane {
 
     private static final String FILL_CODE_JS =
             "(function(code){"
-                    + "var vis=function(e){return !!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);};"
-                    + "var fire=function(el){['pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){var C=t.indexOf('pointer')===0?PointerEvent:MouseEvent;try{el.dispatchEvent(new C(t,{bubbles:true,cancelable:true,view:window,button:0}));}catch(e){}});};"
-                    + "var set=function(el,v){el.focus();var d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');if(d&&d.set)d.set.call(el,v);else el.value=v;"
-                    + "try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:v}));}catch(e){el.dispatchEvent(new Event('input',{bubbles:true}));}"
-                    + "el.dispatchEvent(new Event('change',{bubbles:true}));};"
+                    + "var vis=function(e){return !!e&&!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);};"
+                    + "var fire=function(el){try{el.scrollIntoView({block:'center'});}catch(e){}try{el.focus({preventScroll:true});}catch(e){}try{el.click();}catch(e){}};"
+                    + "var set=function(el,v){el.focus();try{el.setSelectionRange(0,String(el.value||'').length);}catch(e){}try{el.select();}catch(e){}"
+                    + "var ok=false;try{ok=document.execCommand('insertText',false,v);}catch(e){}"
+                    + "if(!ok||el.value!==v){var d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');if(d&&d.set)d.set.call(el,v);else el.value=v;"
+                    + "try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:v}));}catch(e){try{el.dispatchEvent(new Event('input',{bubbles:true}));}catch(e2){}}}"
+                    + "try{el.dispatchEvent(new Event('change',{bubbles:true}));}catch(e){}"
+                    + "return el.value===v;};"
                     + "var digits=String(code||'').replace(/\\D/g,'');"
                     + "var seg=[].slice.call(document.querySelectorAll('input')).filter(function(e){return vis(e)&&e.maxLength===1&&(!e.type||e.type==='tel'||e.type==='number'||e.type==='text');});"
                     + "if(seg.length>=4&&digits.length>0){"
                     + "var n=Math.min(seg.length,digits.length);"
                     + "for(var i=0;i<n;i++)set(seg[i],digits.charAt(i));"
-                    + "var last=seg[n-1];try{last.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));}catch(e){}"
+                    + "try{seg[n-1].blur();}catch(e){}"
+                    + "var btn=[].slice.call(document.querySelectorAll('button,[role=button],input[type=submit]')).filter(vis).find(function(b){return /continue|confirm|next|submit|verify|done/i.test(b.innerText||b.value||'');});"
+                    + "if(btn)fire(btn);"
                     + "return 'ok';"
                     + "}"
                     + "var sels=['input[autocomplete=\"one-time-code\"]','input[placeholder*=\"confirmation code\" i]',"
-                    + "'input[aria-label*=\"confirmation code\" i]','input[placeholder*=\"code\" i]','input[name=\"code\"]',"
-                    + "'input[type=\"tel\"]','input[type=\"number\"]','input[type=\"text\"]'];"
+                    + "'input[aria-label*=\"confirmation code\" i]','input[placeholder*=\"code\" i]','input[aria-label*=\"code\" i]',"
+                    + "'input[name*=\"code\" i]','input[id*=\"code\" i]','input[type=\"tel\"]','input[type=\"number\"]','input[type=\"text\"]'];"
                     + "var el=null;"
                     + "for(var i=0;i<sels.length&&!el;i++){var list=[].slice.call(document.querySelectorAll(sels[i])).filter(vis);if(list.length)el=list[0];}"
                     + "if(!el)return 'missing';"
                     + "set(el,code);"
-                    + "var btn=[].slice.call(document.querySelectorAll('button,[role=button]')).filter(vis)"
-                    + ".find(function(b){return /continue|confirm|next|submit/i.test(b.innerText||'');});"
+                    + "try{el.blur();}catch(e){}"
+                    + "var btn=[].slice.call(document.querySelectorAll('button,[role=button],input[type=submit]')).filter(vis)"
+                    + ".find(function(b){return /continue|confirm|next|submit|verify|done/i.test(b.innerText||b.value||'');});"
                     + "if(btn){fire(btn);}else{"
                     + "el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));"
                     + "el.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));}"
@@ -212,6 +325,8 @@ public final class LiteLane {
     private int state = S_LOADING;
     private int comboIndex;
     private int comboRetries;
+    private int comboRounds;
+    private int verifyRounds;
     private int submitTries;
     private long submitAt;
     private long submitStartedAt;
@@ -225,6 +340,8 @@ public final class LiteLane {
     private int fillTries;
     private boolean confirmReported;
     private volatile String pendingCode;
+    private String activeCode = "";
+    private int codeAttempts;
     private long confirmAt;
     private long codeAt;
     private String uid = "";
@@ -366,6 +483,9 @@ public final class LiteLane {
             case S_COMBO_VERIFY:
                 tickComboVerify();
                 break;
+            case S_VERIFY:
+                tickVerify();
+                break;
             case S_SUBMIT:
                 tickSubmit();
                 break;
@@ -401,37 +521,46 @@ public final class LiteLane {
         });
     }
 
-    private void tickFill() {
-        String payload = "{"
+    private String textPayload() {
+        return "{"
                 + "\"first\":" + JSONObject.quote(first) + ","
                 + "\"last\":" + JSONObject.quote(last) + ","
                 + "\"email\":" + JSONObject.quote(email) + ","
                 + "\"password\":" + JSONObject.quote(password)
                 + "}";
-        js(FILL_TEXT_JS.replace("PAYLOAD", payload), value -> {
-            boolean ok = false;
-            String emailValue = "";
+    }
+
+    private void tickFill() {
+        js(FILL_TEXT_JS.replace("PAYLOAD", textPayload()), value -> {
+            if (destroyed || state != S_FILL) return;
+            boolean firstOk = false;
+            boolean lastOk = false;
+            boolean emailOk = false;
+            boolean passwordOk = false;
             try {
                 JSONObject out = new JSONObject(value);
-                ok = out.optBoolean("first") && out.optBoolean("last")
-                        && out.optBoolean("email") && out.optBoolean("password");
-                emailValue = out.optString("emailValue", "");
+                firstOk = first.equals(out.optString("firstValue", ""));
+                lastOk = last.equals(out.optString("lastValue", ""));
+                emailOk = email.equalsIgnoreCase(out.optString("emailValue", ""));
+                passwordOk = password.equals(out.optString("passwordValue", ""));
             } catch (Throwable ignored) {}
-            if (emailValue.isEmpty()) {
+            if (!(firstOk && lastOk && emailOk && passwordOk)) {
                 fillTries++;
                 if (fillTries > 30) {
-                    fail("form not fillable");
+                    String missing = "";
+                    if (!firstOk) missing += " first";
+                    if (!lastOk) missing += " last";
+                    if (!emailOk) missing += " email";
+                    if (!passwordOk) missing += " password";
+                    fail("form fill failed ·" + missing);
                 } else {
-                    schedule(600);
+                    schedule(500);
                 }
                 return;
             }
             fillTries = 0;
-            if (!emailValue.toLowerCase(Locale.ROOT).contains(email.toLowerCase(Locale.ROOT))) {
-                fail("email field did not take");
-                return;
-            }
-            if (!ok) log("some text fields were already set");
+            verifyRounds = 0;
+            comboRounds = 0;
             stage("filling");
             comboIndex = 0;
             comboRetries = 0;
@@ -442,16 +571,24 @@ public final class LiteLane {
 
     private void tickComboOpen() {
         if (comboIndex >= COMBO_LABELS.length) {
-            stage("submitting");
-            state = S_SUBMIT;
+            state = S_VERIFY;
             schedule(80);
             return;
         }
         String label = COMBO_LABELS[comboIndex];
-        js(OPEN_COMBO_JS.replace("LABEL", JSONObject.quote(label)), value -> {
+        String openScript = OPEN_COMBO_JS
+                .replace("LABEL", JSONObject.quote(label))
+                .replace("MODE", String.valueOf(comboRetries % 2));
+        js(openScript, value -> {
+            if (destroyed || state != S_COMBO_OPEN) return;
+            if ("native".equals(value)) {
+                state = S_COMBO_PICK;
+                schedule(90);
+                return;
+            }
             if (!"1".equals(value)) {
                 comboRetries++;
-                if (comboRetries > 12) {
+                if (comboRetries > 10) {
                     log("combo missing · " + label);
                     nextCombo();
                 } else {
@@ -460,49 +597,63 @@ public final class LiteLane {
                 return;
             }
             state = S_COMBO_PICK;
-            schedule(380);
+            schedule(620);
         });
     }
 
     private void tickComboPick() {
-        String want = comboValue(comboIndex);
-        js(PICK_OPTION_JS.replace("WANT", JSONObject.quote(want)), value -> {
+        final String label = COMBO_LABELS[comboIndex];
+        final String want = comboValue(comboIndex);
+        String script = PICK_OPTION_JS
+                .replace("WANT", JSONObject.quote(want))
+                .replace("LABEL", JSONObject.quote(label))
+                .replace("MODE", String.valueOf(comboRetries % 2));
+        js(script, value -> {
+            if (destroyed || state != S_COMBO_PICK) return;
             if ("ok".equals(value)) {
                 state = S_COMBO_VERIFY;
-                schedule(260);
+                schedule(380);
             } else {
                 comboRetries++;
-                if (comboRetries >= 3) {
-                    log("combo did not pick · " + COMBO_LABELS[comboIndex] + " = " + want);
+                if (comboRetries >= 4) {
+                    log("combo did not pick · " + label + " = " + want);
                     nextCombo();
                 } else {
                     state = S_COMBO_OPEN;
-                    schedule(200);
+                    schedule(220);
                 }
             }
         });
     }
 
     private void tickComboVerify() {
-        String want = comboValue(comboIndex);
-        String label = COMBO_LABELS[comboIndex];
+        final String label = COMBO_LABELS[comboIndex];
+        final String want = comboValue(comboIndex);
         js(READ_COMBO_JS.replace("LABEL", JSONObject.quote(label)), value -> {
+            if (destroyed || state != S_COMBO_VERIFY) return;
             String got = value == null ? "" : value.trim();
-            if (got.toLowerCase(Locale.ROOT).contains(want.toLowerCase(Locale.ROOT))
-                    || want.toLowerCase(Locale.ROOT).contains(got.toLowerCase(Locale.ROOT))
-                    && !got.isEmpty()) {
+            if (comboMatches(got, want)) {
                 nextCombo();
             } else {
                 comboRetries++;
-                if (comboRetries >= 3) {
-                    log("combo readback mismatch · " + label + " got '" + got + "'");
+                if (comboRetries >= 5) {
+                    log("combo readback mismatch · " + label + " want " + want + " got '" + got + "'");
                     nextCombo();
                 } else {
                     state = S_COMBO_OPEN;
-                    schedule(150);
+                    schedule(180);
                 }
             }
         });
+    }
+
+    private boolean comboMatches(String got, String want) {
+        if (got == null || got.isEmpty() || want == null || want.isEmpty()) return false;
+        String g = got.toLowerCase(Locale.ROOT);
+        String w = want.toLowerCase(Locale.ROOT);
+        if (g.equals(w)) return true;
+        if (g.contains(w)) return true;
+        return false;
     }
 
     private void nextCombo() {
@@ -521,6 +672,71 @@ public final class LiteLane {
         }
     }
 
+    private void tickVerify() {
+        js(VERIFY_FORM_JS, value -> {
+            if (destroyed || state != S_VERIFY) return;
+            boolean firstOk = false;
+            boolean lastOk = false;
+            boolean emailOk = false;
+            boolean passwordOk = false;
+            try {
+                JSONObject out = new JSONObject(value);
+                firstOk = first.equals(out.optString("first", ""));
+                lastOk = last.equals(out.optString("last", ""));
+                emailOk = email.equalsIgnoreCase(out.optString("email", ""));
+                passwordOk = password.equals(out.optString("password", ""));
+            } catch (Throwable ignored) {}
+            if (!(firstOk && lastOk && emailOk && passwordOk)) {
+                verifyRounds++;
+                if (verifyRounds > 8) {
+                    fail("form fields would not hold");
+                    return;
+                }
+                log("text fields lost · refilling");
+                stage("refilling");
+                fillTries = 0;
+                comboIndex = 0;
+                comboRetries = 0;
+                state = S_FILL;
+                schedule(200);
+                return;
+            }
+            verifyCombos(0);
+        });
+    }
+
+    private void verifyCombos(final int index) {
+        if (destroyed || state != S_VERIFY) return;
+        if (index >= COMBO_LABELS.length) {
+            comboRounds = 0;
+            comboIndex = 0;
+            stage("submitting");
+            state = S_SUBMIT;
+            schedule(80);
+            return;
+        }
+        final String label = COMBO_LABELS[index];
+        final String want = comboValue(index);
+        js(READ_COMBO_JS.replace("LABEL", JSONObject.quote(label)), value -> {
+            if (destroyed || state != S_VERIFY) return;
+            String got = value == null ? "" : value.trim();
+            if (comboMatches(got, want)) {
+                verifyCombos(index + 1);
+                return;
+            }
+            comboRounds++;
+            if (comboRounds > 8) {
+                fail("could not set " + label + " = " + want + " · got '" + got + "'");
+                return;
+            }
+            log("combo verify failed · " + label + " = " + want + " · got '" + got + "'");
+            comboIndex = index;
+            comboRetries = 0;
+            state = S_COMBO_OPEN;
+            schedule(180);
+        });
+    }
+
     private void tickSubmit() {
         if (System.currentTimeMillis() - startedAt > 240000L) {
             fail("submit button missing");
@@ -528,6 +744,7 @@ public final class LiteLane {
         }
         final int mode = submitMode;
         js(SUBMIT_JS.replace("MODE", String.valueOf(mode)), value -> {
+            if (destroyed || state != S_SUBMIT) return;
             String status = "";
             try {
                 status = new JSONObject(value).optString("status", "");
@@ -561,6 +778,7 @@ public final class LiteLane {
                     submitMode = 0;
                     comboIndex = 0;
                     comboRetries = 0;
+                    comboRounds = 0;
                     fillTries = 0;
                     log("submit disabled · refilling");
                     stage("refilling");
@@ -579,6 +797,7 @@ public final class LiteLane {
                 return;
             }
             js(PAGE_STATE_JS, page -> {
+                if (destroyed || state != S_SUBMIT) return;
                 boolean confirm = false;
                 try {
                     confirm = new JSONObject(page).optBoolean("confirm");
@@ -634,7 +853,8 @@ public final class LiteLane {
             String error = !phrase.isEmpty() ? phrase : alert;
             if (!error.isEmpty()) {
                 boolean server = isServerError(error);
-                if (server || !isFormError(error)) {
+                boolean form = isFormError(error);
+                if (server || !form) {
                     fail("signup rejected · " + error);
                     return;
                 }
@@ -647,11 +867,14 @@ public final class LiteLane {
                     disabledTries = 0;
                     comboIndex = 0;
                     comboRetries = 0;
+                    comboRounds = 0;
                     fillTries = 0;
                     state = S_FILL;
                     schedule(350);
                     return;
                 }
+                fail("signup rejected · " + error);
+                return;
             }
 
             boolean urlChanged = !url.equals(lastStateUrl);
@@ -730,15 +953,18 @@ public final class LiteLane {
         }
         String code = pendingCode;
         if (code == null || code.isEmpty()) {
-            schedule(450);
+            schedule(400);
             return;
         }
         pendingCode = null;
+        activeCode = code;
+        codeAttempts++;
         js(FILL_CODE_JS.replace("CODE", JSONObject.quote(code)), value -> {
+            if (destroyed || state != S_CONFIRM_WAIT) return;
             if ("missing".equals(value)) {
                 log("code field not found, retrying");
                 pendingCode = code;
-                schedule(900);
+                schedule(800);
                 return;
             }
             codeAt = System.currentTimeMillis();
@@ -752,12 +978,15 @@ public final class LiteLane {
         String currentUid = readUid();
         if (!currentUid.isEmpty()) {
             js(PAGE_STATE_JS, value -> {
+                if (destroyed || state != S_CODE_WAIT) return;
                 boolean confirm = false;
                 try {
                     confirm = new JSONObject(value).optBoolean("confirm");
                 } catch (Throwable ignored) {}
                 if (!confirm) {
                     land(currentUid, EV_CONFIRMED, "confirmed");
+                } else if (System.currentTimeMillis() - codeAt > 40000L) {
+                    fail("confirmation did not complete");
                 } else {
                     schedule(600);
                 }
@@ -765,16 +994,25 @@ public final class LiteLane {
             return;
         }
         js(PAGE_STATE_JS, value -> {
+            if (destroyed || state != S_CODE_WAIT) return;
             String error = "";
             boolean confirm = true;
             try {
                 JSONObject st = new JSONObject(value);
-                error = st.optString("error", "");
+                error = st.optString("alert", "");
+                if (error.isEmpty()) error = st.optString("phrase", "");
                 confirm = st.optBoolean("confirm");
             } catch (Throwable ignored) {}
             if (!error.isEmpty() && (error.contains("incorrect") || error.contains("invalid")
                     || error.contains("wrong"))) {
-                fail("code rejected · " + error);
+                if (codeAttempts < 3 && !activeCode.isEmpty()) {
+                    log("code rejected · " + error + " · retrying");
+                    pendingCode = activeCode;
+                    state = S_CONFIRM_WAIT;
+                    schedule(500);
+                } else {
+                    fail("code rejected · " + error);
+                }
                 return;
             }
             long elapsed = System.currentTimeMillis() - codeAt;
@@ -786,6 +1024,11 @@ public final class LiteLane {
                     } else {
                         fail("confirmation did not complete");
                     }
+                } else if (codeAttempts < 3 && !activeCode.isEmpty()) {
+                    log("confirmation slow · re-entering code");
+                    pendingCode = activeCode;
+                    state = S_CONFIRM_WAIT;
+                    schedule(500);
                 } else {
                     fail("confirmation did not complete");
                 }
@@ -815,9 +1058,9 @@ public final class LiteLane {
     }
 
     private String readUid() {
-        String cookies = readCookies();
-        if (cookies.isEmpty()) return "";
-        for (String part : cookies.split(";")) {
+        String all = readCookies();
+        if (all.isEmpty()) return "";
+        for (String part : all.split(";")) {
             String[] pair = part.trim().split("=", 2);
             if (pair.length == 2 && "c_user".equals(pair[0])) return pair[1];
         }
