@@ -405,9 +405,12 @@ public final class LiteLane {
         settings.setSupportMultipleWindows(false);
         settings.setUserAgentString(DESKTOP_UAS[Math.abs(lane) % DESKTOP_UAS.length]);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
-        settings.setLoadsImagesAutomatically(true);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        // The signup form is text/JS only; skipping image and media fetches shaves
+        // seconds off every page. Checkpoint captchas re-enable images on demand.
+        settings.setLoadsImagesAutomatically(false);
+        settings.setBlockNetworkImage(true);
         settings.setMediaPlaybackRequiresUserGesture(true);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
 
         cookies = profile != null ? profile.getCookieManager() : CookieManager.getInstance();
         cookies.setAcceptCookie(true);
@@ -421,7 +424,7 @@ public final class LiteLane {
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                if (!destroyed) schedule(450);
+                if (!destroyed) schedule(180);
             }
 
             @Override
@@ -553,7 +556,7 @@ public final class LiteLane {
                 state = S_FILL;
                 schedule(80);
             } else {
-                schedule(700);
+                schedule(450);
             }
         });
     }
@@ -607,7 +610,7 @@ public final class LiteLane {
                     if (!passwordOk) missing += " password";
                     fail("form fill failed ·" + missing);
                 } else {
-                    schedule(450);
+                    schedule(300);
                 }
                 return;
             }
@@ -617,7 +620,7 @@ public final class LiteLane {
             comboRounds = 0;
             emptyChecks = 0;
             state = S_TEXT_CHECK;
-            schedule(340);
+            schedule(260);
         });
     }
 
@@ -662,7 +665,7 @@ public final class LiteLane {
                 fail("form did not hold values");
             } else {
                 state = S_FILL;
-                schedule(260);
+                schedule(220);
             }
         });
     }
@@ -865,7 +868,7 @@ public final class LiteLane {
                 submitMode = (submitMode + 1) % 3;
                 log("submit fired · try " + submitTries + " · mode " + mode);
                 state = S_SUBMIT_WAIT;
-                schedule(650);
+                schedule(400);
                 return;
             }
             if ("disabled".equals(status)) {
@@ -913,7 +916,7 @@ public final class LiteLane {
                 if (System.currentTimeMillis() - startedAt > 240000L) {
                     fail("submit button missing");
                 } else {
-                    schedule(650);
+                    schedule(400);
                 }
             });
         });
@@ -1006,7 +1009,7 @@ public final class LiteLane {
                 fail("signup did not advance");
                 return;
             }
-            schedule(550);
+            schedule(300);
         });
     }
 
@@ -1034,18 +1037,25 @@ public final class LiteLane {
 
     private void enterConfirm() {
         if (confirmReported) {
-            schedule(500);
+            schedule(300);
             return;
         }
         confirmReported = true;
         confirmAt = System.currentTimeMillis();
         resendAt = confirmAt + 18000L;
         resendCount = 0;
+        String url = web != null && web.getUrl() != null ? web.getUrl().toLowerCase(Locale.ROOT) : "";
+        if (url.contains("checkpoint") && web != null) {
+            WebSettings settings = web.getSettings();
+            settings.setLoadsImagesAutomatically(true);
+            settings.setBlockNetworkImage(false);
+            log("checkpoint · images on");
+        }
         stage("confirm page");
         NativeEngine.laneEvent(lane, EV_CONFIRM, "");
         log("confirmation page reached · waiting for otp");
         state = S_CONFIRM_WAIT;
-        schedule(300);
+        schedule(250);
     }
 
     private void tickConfirmWait() {
@@ -1065,7 +1075,7 @@ public final class LiteLane {
                     }
                 });
             }
-            schedule(400);
+            schedule(250);
             return;
         }
         pendingCode = null;
@@ -1076,13 +1086,13 @@ public final class LiteLane {
             if ("missing".equals(value)) {
                 log("code field not found, retrying");
                 pendingCode = code;
-                schedule(800);
+                schedule(600);
                 return;
             }
             codeAt = System.currentTimeMillis();
             stage("code entered");
             state = S_CODE_WAIT;
-            schedule(700);
+            schedule(400);
         });
     }
 
@@ -1146,7 +1156,7 @@ public final class LiteLane {
                 }
                 return;
             }
-            schedule(700);
+            schedule(350);
         });
     }
 
