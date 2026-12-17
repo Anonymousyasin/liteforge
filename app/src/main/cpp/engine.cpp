@@ -599,7 +599,7 @@ void recordAccount(int lane, const Identity& identity, const Mailbox& mailbox,
     json += "\"ts\":" + std::to_string(static_cast<long long>(std::time(nullptr)));
     json += "}";
     callAccount(json);
-    callLog(lane, "account " + status + " · uid " + uid);
+    callLog(lane, "account " + status + " · " + mailbox.email + " · uid " + uid);
     callStage(lane, status);
 }
 

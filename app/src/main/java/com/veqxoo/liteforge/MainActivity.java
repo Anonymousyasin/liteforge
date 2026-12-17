@@ -514,9 +514,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
             accountCount.setText(String.valueOf(accounts.size()));
             accountList.addView(buildAccountRow(account), 0);
 
-            String email = account.optString("email");
             String status = account.optString("status", "created");
-            appendLog(account.optInt("lane", 0), "account " + status + " · " + email);
         } catch (Throwable error) {
             appendLog(0, "account parse failed · " + error.getMessage());
         }

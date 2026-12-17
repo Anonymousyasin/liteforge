@@ -114,54 +114,77 @@ public final class LiteLane {
                     + "})(LABEL)";
 
     private static final String SUBMIT_JS =
-            "(function(){"
+            "(function(mode){"
                     + "var vis=function(e){return !!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);};"
-                    + "var btn=[].slice.call(document.querySelectorAll('[role=button],button')).filter(vis)"
-                    + ".find(function(e){return (e.innerText||'').trim().toLowerCase()==='submit';});"
-                    + "if(!btn)return 'missing';"
-                    + "if(btn.getAttribute('aria-disabled')==='true'||btn.disabled)return 'disabled';"
+                    + "var norm=function(t){return String(t||'').replace(/\\s+/g,' ').trim().toLowerCase();};"
+                    + "var label=function(e){return norm(e.innerText||e.value||e.getAttribute('aria-label')||'');};"
+                    + "var all=[].slice.call(document.querySelectorAll('button,[role=button],input[type=submit]')).filter(vis);"
+                    + "var btn=all.find(function(e){return label(e)==='submit';})"
+                    + "||all.find(function(e){return /^(sign ?up|create( a)?( new)? account|create account|get started|continue|next)$/.test(label(e));});"
+                    + "if(!btn)return JSON.stringify({status:'missing'});"
+                    + "if(btn.disabled===true||btn.getAttribute('aria-disabled')==='true'||(btn.closest&&btn.closest('[aria-disabled=\"true\"]')))return JSON.stringify({status:'disabled'});"
                     + "btn.scrollIntoView({block:'center'});"
-                    + "var fire=function(t){var C=t.indexOf('pointer')===0?PointerEvent:MouseEvent;"
-                    + "btn.dispatchEvent(new C(t,{bubbles:true,cancelable:true,view:window,button:0}));};"
-                    + "['pointerdown','mousedown','pointerup','mouseup','click'].forEach(fire);"
-                    + "try{btn.click();}catch(e){}"
-                    + "return 'clicked';"
-                    + "})()";
+                    + "try{btn.focus({preventScroll:true});}catch(e){}"
+                    + "var res='clicked';"
+                    + "if(mode===1){"
+                    + "var f=btn.form||(btn.closest&&btn.closest('form'));"
+                    + "if(f){try{if(typeof f.requestSubmit==='function')f.requestSubmit(btn);else f.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));res='submitted';}catch(e){res='submitfail';}}"
+                    + "else{res='noform';}"
+                    + "}else if(mode===2){"
+                    + "['pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){var C=t.indexOf('pointer')===0?PointerEvent:MouseEvent;try{btn.dispatchEvent(new C(t,{bubbles:true,cancelable:true,view:window,button:0}));}catch(e){}});"
+                    + "res='clicked';"
+                    + "}else{try{btn.click();}catch(e){res='clickfail';}}"
+                    + "return JSON.stringify({status:res,mode:mode});"
+                    + "})(MODE)";
 
     private static final String PAGE_STATE_JS =
             "(function(){"
+                    + "var vis=function(e){return !!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);};"
+                    + "var norm=function(t){return String(t||'').replace(/\\s+/g,' ').trim();};"
                     + "var body=document.body?document.body.innerText:'';"
                     + "var low=body.toLowerCase();"
-                    + "var code=!!document.querySelector('input[autocomplete=\"one-time-code\"],input[placeholder*=\"code\" i],input[aria-label*=\"confirmation code\" i],input[name=\"code\"]');"
-                    + "var confirm=/confirmation code|confirm your account|confirm email|enter the code/.test(low)"
-                    + "||location.href.toLowerCase().indexOf('confirmemail')>=0;"
-                    + "var error='';"
-                    + "var m=low.match(/(?:incorrect|wrong code|invalid code|already in use|too many|something went wrong|try again later)[^\\n]{0,90}/);"
-                    + "if(m)error=m[0];"
-                    + "return JSON.stringify({url:location.href,confirm:confirm,code:code,error:error,len:body.length});"
+                    + "var codeEl=document.querySelector('input[autocomplete=\"one-time-code\"],input[placeholder*=\"confirmation code\" i],input[aria-label*=\"confirmation code\" i],input[name=\"code\"]');"
+                    + "var href=location.href.toLowerCase();"
+                    + "var confirm=!!codeEl||/confirmation code|confirm your account|confirm your email|enter the code|enter code|enter confirmation|we sent .{0,24}code|6-digit code|security code/.test(low)||/confirmemail|checkpoint/.test(href);"
+                    + "var errPat=/please (enter|choose|select|provide)|is required|enter your name|enter a valid|must (be|enter|choose|select)|already in use|something went wrong|try again later|incorrect|invalid|wrong code|too many/i;"
+                    + "var alert='';"
+                    + "var nodes=[].slice.call(document.querySelectorAll('[role=alert],[aria-invalid=\"true\"],[data-sigil=\"error\"]')).filter(vis);"
+                    + "for(var i=0;i<nodes.length&&!alert;i++){var t=norm(nodes[i].innerText||nodes[i].getAttribute('aria-label')||'');if(t.length>1&&t.length<220&&errPat.test(t))alert=t.toLowerCase();}"
+                    + "if(!alert){var leaf=[].slice.call(document.querySelectorAll('div,span,p')).filter(function(e){return vis(e)&&e.children.length===0&&e.innerText&&e.innerText.length<180&&errPat.test(e.innerText);});if(leaf.length)alert=norm(leaf[0].innerText).toLowerCase();}"
+                    + "var m=low.match(/(?:incorrect|wrong code|invalid code|already in use|too many|something went wrong|try again later|couldn't complete|could not complete)[^\\n]{0,110}/);"
+                    + "var phrase=m?m[0].trim():'';"
+                    + "var btn=[].slice.call(document.querySelectorAll('button,[role=button],input[type=submit]')).filter(vis).find(function(e){var t=norm(e.innerText||e.value||'').toLowerCase();return t==='submit'||/^(sign ?up|create( a)?( new)? account|create account|get started)$/.test(t);});"
+                    + "var dis=btn?(btn.disabled===true||btn.getAttribute('aria-disabled')==='true'):false;"
+                    + "return JSON.stringify({url:location.href,confirm:confirm,code:!!codeEl,alert:alert,phrase:phrase,len:body.length,btn:!!btn,disabled:dis,ready:document.readyState,title:document.title});"
                     + "})()";
 
     private static final String FILL_CODE_JS =
             "(function(code){"
                     + "var vis=function(e){return !!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);};"
+                    + "var fire=function(el){['pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){var C=t.indexOf('pointer')===0?PointerEvent:MouseEvent;try{el.dispatchEvent(new C(t,{bubbles:true,cancelable:true,view:window,button:0}));}catch(e){}});};"
+                    + "var set=function(el,v){el.focus();var d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');if(d&&d.set)d.set.call(el,v);else el.value=v;"
+                    + "try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:v}));}catch(e){el.dispatchEvent(new Event('input',{bubbles:true}));}"
+                    + "el.dispatchEvent(new Event('change',{bubbles:true}));};"
+                    + "var digits=String(code||'').replace(/\\D/g,'');"
+                    + "var seg=[].slice.call(document.querySelectorAll('input')).filter(function(e){return vis(e)&&e.maxLength===1&&(!e.type||e.type==='tel'||e.type==='number'||e.type==='text');});"
+                    + "if(seg.length>=4&&digits.length>0){"
+                    + "var n=Math.min(seg.length,digits.length);"
+                    + "for(var i=0;i<n;i++)set(seg[i],digits.charAt(i));"
+                    + "var last=seg[n-1];try{last.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));}catch(e){}"
+                    + "return 'ok';"
+                    + "}"
                     + "var sels=['input[autocomplete=\"one-time-code\"]','input[placeholder*=\"confirmation code\" i]',"
                     + "'input[aria-label*=\"confirmation code\" i]','input[placeholder*=\"code\" i]','input[name=\"code\"]',"
                     + "'input[type=\"tel\"]','input[type=\"number\"]','input[type=\"text\"]'];"
                     + "var el=null;"
                     + "for(var i=0;i<sels.length&&!el;i++){var list=[].slice.call(document.querySelectorAll(sels[i])).filter(vis);if(list.length)el=list[0];}"
                     + "if(!el)return 'missing';"
-                    + "el.focus();"
-                    + "var d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');"
-                    + "if(d&&d.set)d.set.call(el,code);else el.value=code;"
-                    + "try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:code}));}catch(e){el.dispatchEvent(new Event('input',{bubbles:true}));}"
-                    + "el.dispatchEvent(new Event('change',{bubbles:true}));"
+                    + "set(el,code);"
                     + "var btn=[].slice.call(document.querySelectorAll('button,[role=button]')).filter(vis)"
                     + ".find(function(b){return /continue|confirm|next|submit/i.test(b.innerText||'');});"
-                    + "if(btn){['pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){"
-                    + "var C=t.indexOf('pointer')===0?PointerEvent:MouseEvent;"
-                    + "btn.dispatchEvent(new C(t,{bubbles:true,cancelable:true,view:window,button:0}));});}"
+                    + "if(btn){fire(btn);}else{"
                     + "el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));"
-                    + "el.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));"
+                    + "el.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));}"
                     + "return 'ok';"
                     + "})(CODE)";
 
@@ -191,8 +214,15 @@ public final class LiteLane {
     private int comboRetries;
     private int submitTries;
     private long submitAt;
-    private long submitUrlAt;
-    private int submitBodyLen = -1;
+    private long submitStartedAt;
+    private long submitChangedAt;
+    private String lastStateUrl = "";
+    private int lastStateLen = -1;
+    private boolean lastStateBtn;
+    private int submitMode;
+    private int disabledTries;
+    private int recoverCount;
+    private int fillTries;
     private boolean confirmReported;
     private volatile String pendingCode;
     private long confirmAt;
@@ -387,6 +417,16 @@ public final class LiteLane {
                         && out.optBoolean("email") && out.optBoolean("password");
                 emailValue = out.optString("emailValue", "");
             } catch (Throwable ignored) {}
+            if (emailValue.isEmpty()) {
+                fillTries++;
+                if (fillTries > 30) {
+                    fail("form not fillable");
+                } else {
+                    schedule(600);
+                }
+                return;
+            }
+            fillTries = 0;
             if (!emailValue.toLowerCase(Locale.ROOT).contains(email.toLowerCase(Locale.ROOT))) {
                 fail("email field did not take");
                 return;
@@ -482,44 +522,101 @@ public final class LiteLane {
     }
 
     private void tickSubmit() {
-        js(SUBMIT_JS, value -> {
-            if ("clicked".equals(value)) {
+        if (System.currentTimeMillis() - startedAt > 240000L) {
+            fail("submit button missing");
+            return;
+        }
+        final int mode = submitMode;
+        js(SUBMIT_JS.replace("MODE", String.valueOf(mode)), value -> {
+            String status = "";
+            try {
+                status = new JSONObject(value).optString("status", "");
+            } catch (Throwable ignored) {}
+            if ("clicked".equals(status) || "submitted".equals(status)) {
+                long now = System.currentTimeMillis();
                 submitTries++;
-                submitAt = System.currentTimeMillis();
-                submitUrlAt = 0;
-                submitBodyLen = -1;
-                stage("submitted");
-                NativeEngine.laneEvent(lane, EV_SUBMITTED, "");
-                log("submit fired · try " + submitTries);
-                state = S_SUBMIT_WAIT;
-                schedule(450);
-            } else if ("disabled".equals(value)) {
-                if (submitTries > 14) {
-                    fail("submit stayed disabled");
-                } else {
-                    schedule(700);
+                disabledTries = 0;
+                if (submitTries == 1) {
+                    submitStartedAt = now;
+                    stage("submitted");
+                    NativeEngine.laneEvent(lane, EV_SUBMITTED, "");
                 }
-            } else {
-                if (System.currentTimeMillis() - startedAt > 240000L) {
-                    fail("submit button missing");
+                submitAt = now;
+                submitChangedAt = now;
+                lastStateUrl = "";
+                lastStateLen = -1;
+                lastStateBtn = false;
+                submitMode = (submitMode + 1) % 3;
+                log("submit fired · try " + submitTries + " · mode " + mode);
+                state = S_SUBMIT_WAIT;
+                schedule(650);
+                return;
+            }
+            if ("disabled".equals(status)) {
+                disabledTries++;
+                if (disabledTries > 16 && recoverCount < 3) {
+                    recoverCount++;
+                    disabledTries = 0;
+                    submitTries = 0;
+                    submitMode = 0;
+                    comboIndex = 0;
+                    comboRetries = 0;
+                    fillTries = 0;
+                    log("submit disabled · refilling");
+                    stage("refilling");
+                    state = S_FILL;
+                    schedule(250);
+                } else if (disabledTries > 30) {
+                    fail("submit stayed disabled");
                 } else {
                     schedule(600);
                 }
+                return;
             }
+            if ("noform".equals(status) || "submitfail".equals(status)) {
+                submitMode = (submitMode + 1) % 3;
+                schedule(450);
+                return;
+            }
+            js(PAGE_STATE_JS, page -> {
+                boolean confirm = false;
+                try {
+                    confirm = new JSONObject(page).optBoolean("confirm");
+                } catch (Throwable ignored) {}
+                if (confirm) {
+                    enterConfirm();
+                    return;
+                }
+                String currentUid = readUid();
+                if (!currentUid.isEmpty()) {
+                    land(currentUid, EV_LANDED, "landed");
+                    return;
+                }
+                if (System.currentTimeMillis() - startedAt > 240000L) {
+                    fail("submit button missing");
+                } else {
+                    schedule(650);
+                }
+            });
         });
     }
 
     private void tickSubmitWait() {
         js(PAGE_STATE_JS, value -> {
+            if (destroyed || state != S_SUBMIT_WAIT) return;
             boolean confirm = false;
-            String error = "";
+            boolean btn = false;
             String url = "";
+            String alert = "";
+            String phrase = "";
             int len = 0;
             try {
                 JSONObject st = new JSONObject(value);
                 confirm = st.optBoolean("confirm");
-                error = st.optString("error", "");
+                btn = st.optBoolean("btn");
                 url = st.optString("url", "");
+                alert = st.optString("alert", "");
+                phrase = st.optString("phrase", "");
                 len = st.optInt("len", 0);
             } catch (Throwable ignored) {}
 
@@ -527,46 +624,89 @@ public final class LiteLane {
                 enterConfirm();
                 return;
             }
-
             String currentUid = readUid();
             if (!currentUid.isEmpty()) {
                 land(currentUid, EV_LANDED, "landed");
                 return;
             }
 
-            if (!error.isEmpty()) {
-                fail("signup rejected · " + error);
-                return;
-            }
-
             long now = System.currentTimeMillis();
-            if (submitUrlAt == 0) {
-                submitUrlAt = now;
-                submitBodyLen = len;
+            String error = !phrase.isEmpty() ? phrase : alert;
+            if (!error.isEmpty()) {
+                boolean server = isServerError(error);
+                if (server || !isFormError(error)) {
+                    fail("signup rejected · " + error);
+                    return;
+                }
+                if (btn && recoverCount < 3 && now - submitAt > 700L) {
+                    recoverCount++;
+                    log("form error · " + error + " · refilling");
+                    stage("refilling");
+                    submitTries = 0;
+                    submitMode = 0;
+                    disabledTries = 0;
+                    comboIndex = 0;
+                    comboRetries = 0;
+                    fillTries = 0;
+                    state = S_FILL;
+                    schedule(350);
+                    return;
+                }
             }
 
-            boolean changed = len > 0 && submitBodyLen > 0 && Math.abs(len - submitBodyLen) > 60;
-            boolean leftReg = !url.toLowerCase(Locale.ROOT).contains("/reg")
-                    && !url.toLowerCase(Locale.ROOT).contains("/r.php");
-
-            if (leftReg || changed) {
-                submitUrlAt = now;
-                submitBodyLen = len;
+            boolean urlChanged = !url.equals(lastStateUrl);
+            boolean lenChanged = lastStateLen < 0 || Math.abs(len - lastStateLen) > 25;
+            boolean btnChanged = lastStateLen >= 0 && btn != lastStateBtn;
+            if (urlChanged || lenChanged || btnChanged) {
+                lastStateUrl = url;
+                lastStateLen = len;
+                lastStateBtn = btn;
+                submitChangedAt = now;
             }
 
-            long quiet = now - submitUrlAt;
-            if (quiet > 9000L && submitTries < 3) {
-                log("no advance yet · resubmitting");
-                state = S_SUBMIT;
-                schedule(150);
-                return;
+            if (now - submitChangedAt > 9500L) {
+                if (btn) {
+                    if (submitTries >= 5) {
+                        fail("signup did not advance");
+                        return;
+                    }
+                    log("no advance yet · retrying submit");
+                    state = S_SUBMIT;
+                    schedule(120);
+                    return;
+                }
+                if (now - submitChangedAt > 18000L) {
+                    fail("signup did not advance");
+                    return;
+                }
             }
-            if (now - submitAt > 130000L) {
+            if (now - submitStartedAt > 110000L) {
                 fail("signup did not advance");
                 return;
             }
-            schedule(500);
+            schedule(550);
         });
+    }
+
+    private boolean isServerError(String text) {
+        if (text == null || text.isEmpty()) return false;
+        String e = text.toLowerCase(Locale.ROOT);
+        return e.contains("incorrect") || e.contains("wrong code") || e.contains("invalid code")
+                || e.contains("already in use") || e.contains("too many")
+                || e.contains("something went wrong") || e.contains("try again later")
+                || e.contains("couldn't") || e.contains("could not")
+                || e.contains("blocked") || e.contains("not allowed") || e.contains("unsupported");
+    }
+
+    private boolean isFormError(String text) {
+        if (text == null || text.isEmpty()) return false;
+        String e = text.toLowerCase(Locale.ROOT);
+        if (isServerError(e)) return false;
+        return e.contains("please") || e.contains("required") || e.contains("valid")
+                || e.contains("choose") || e.contains("select") || e.contains("must")
+                || e.contains("enter") || e.contains("birthday") || e.contains("gender")
+                || e.contains("name") || e.contains("password") || e.contains("email")
+                || e.contains("character") || e.contains("at least");
     }
 
     private void enterConfirm() {
@@ -709,12 +849,28 @@ public final class LiteLane {
 
     private void js(String script, Callback callback) {
         if (web == null || destroyed) return;
+        final boolean[] settled = {false};
+        final Runnable watchdog = () -> {
+            if (settled[0]) return;
+            settled[0] = true;
+            if (!destroyed && callback != null) {
+                try { callback.onResult(""); } catch (Throwable ignored) {}
+            }
+        };
+        handler.postDelayed(watchdog, 4500);
         try {
             web.evaluateJavascript(script, value -> {
+                if (settled[0]) return;
+                settled[0] = true;
+                handler.removeCallbacks(watchdog);
                 if (callback != null) callback.onResult(decode(value));
             });
         } catch (Throwable error) {
-            if (callback != null) callback.onResult("");
+            if (!settled[0]) {
+                settled[0] = true;
+                handler.removeCallbacks(watchdog);
+                if (callback != null) callback.onResult("");
+            }
         }
     }
 
