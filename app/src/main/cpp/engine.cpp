@@ -428,29 +428,38 @@ std::vector<std::string> domainsFrom(const std::string& body) {
     return out;
 }
 
+std::mutex g_mailboxMutex;
+
 bool createMailbox(Mailbox& mailbox) {
-    for (int attempt = 0; attempt < 3 && g_running.load(); attempt++) {
+    std::lock_guard<std::mutex> gate(g_mailboxMutex);
+    mailbox.token.clear();
+    for (int round = 0; round < 10 && g_running.load(); round++) {
         std::string response = callHttp("GET", "https://api.mail.tm/domains", "", "");
         size_t split = response.find('\n');
-        if (split == std::string::npos) {
-            sleepInterruptible(800);
+        int status = split == std::string::npos ? 0
+                                                : std::atoi(response.substr(0, split).c_str());
+        if (status == 429 || status == 0 || status >= 500) {
+            LOGI("mail.tm domains -> %d (waiting)", status);
+            sleepInterruptible(2000 + round * 600 + rnd(700));
             continue;
         }
-        int status = std::atoi(response.substr(0, split).c_str());
-        std::string body = response.substr(split + 1);
         if (status != 200) {
             LOGI("mail.tm domains -> %d", status);
+            sleepInterruptible(1200);
+            continue;
+        }
+        std::string body = response.substr(split + 1);
+        std::vector<std::string> domains = domainsFrom(body);
+        if (domains.empty()) {
             sleepInterruptible(900);
             continue;
         }
-        std::vector<std::string> domains = domainsFrom(body);
-        if (domains.empty()) {
-            sleepInterruptible(700);
-            continue;
-        }
 
-        for (size_t i = 0; i < domains.size() && i < 3; i++) {
-            mailbox.email = randomLogin(12) + "@" + domains[i];
+        bool throttled = false;
+        size_t tries = std::min<size_t>(domains.size(), 4);
+        for (size_t i = 0; i < tries && !throttled && g_running.load(); i++) {
+            const std::string& domain = domains[(i + static_cast<size_t>(round)) % domains.size()];
+            mailbox.email = randomLogin(12) + "@" + domain;
             mailbox.password = randomPassword(16);
             std::string payload = "{\"address\":\"" + mailbox.email
                     + "\",\"password\":\"" + mailbox.password + "\"}";
@@ -459,8 +468,15 @@ bool createMailbox(Mailbox& mailbox) {
             size_t cut = created.find('\n');
             int code = cut == std::string::npos ? 0
                                                 : std::atoi(created.substr(0, cut).c_str());
+            if (code == 429) {
+                LOGI("mail.tm account -> 429 (waiting)");
+                throttled = true;
+                sleepInterruptible(2200 + round * 600 + rnd(600));
+                break;
+            }
             if (code != 200 && code != 201) {
                 LOGI("mail.tm account -> %d", code);
+                sleepInterruptible(350 + rnd(300));
                 continue;
             }
             std::string tokenResponse = callHttp("POST", "https://api.mail.tm/token",
@@ -468,14 +484,24 @@ bool createMailbox(Mailbox& mailbox) {
             size_t tokenCut = tokenResponse.find('\n');
             int tokenCode = tokenCut == std::string::npos ? 0
                     : std::atoi(tokenResponse.substr(0, tokenCut).c_str());
+            if (tokenCode == 429) {
+                LOGI("mail.tm token -> 429 (waiting)");
+                throttled = true;
+                sleepInterruptible(2200 + round * 600 + rnd(600));
+                break;
+            }
             if (tokenCode != 200) {
                 LOGI("mail.tm token -> %d", tokenCode);
+                sleepInterruptible(350 + rnd(300));
                 continue;
             }
             mailbox.token = jsonValue(tokenResponse, "token");
-            if (!mailbox.token.empty()) return true;
+            if (!mailbox.token.empty()) {
+                sleepInterruptible(220 + rnd(200));
+                return true;
+            }
         }
-        sleepInterruptible(900);
+        if (!throttled) sleepInterruptible(800 + rnd(500));
     }
     return false;
 }
@@ -827,7 +853,15 @@ void workerLoop(int index) {
                 + " · " + dobString(identity) + " · " + identity.gender);
 
         Mailbox mailbox;
-        if (!createMailbox(mailbox)) {
+        bool mailOk = false;
+        for (int mailTry = 0; mailTry < 3 && g_running.load() && !mailOk; mailTry++) {
+            mailOk = createMailbox(mailbox);
+            if (!mailOk && g_running.load()) {
+                callLog(lane, "mailbox busy · retrying");
+                sleepInterruptible(1800 + mailTry * 1200 + rnd(700));
+            }
+        }
+        if (!mailOk) {
             failLane(lane, "mailbox create failed");
             unregisterLane(lane);
             continue;

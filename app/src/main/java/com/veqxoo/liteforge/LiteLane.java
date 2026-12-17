@@ -50,6 +50,7 @@ public final class LiteLane {
     private static final int S_CONFIRM_WAIT = 8;
     private static final int S_CODE_WAIT = 9;
     private static final int S_DONE = 10;
+    private static final int S_TEXT_CHECK = 11;
 
     private static final String[] COMBO_LABELS = {
             "Select day", "Select month", "Select year", "Gender"
@@ -57,7 +58,20 @@ public final class LiteLane {
 
     private static final String FORM_READY_JS =
             "(function(){var e=document.querySelector('input[autocomplete=\"given-name\"]');"
-                    + "return e?'1':'0';})()";
+                    + "return (e&&document.readyState==='complete')?'1':'0';})()";
+
+    private static final String RESEND_CODE_JS =
+            "(function(){"
+                    + "var vis=function(e){return !!e&&!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);};"
+                    + "var norm=function(t){return String(t||'').replace(/\\s+/g,' ').trim();};"
+                    + "var pat=/resend( code)?|send (a )?new code|send code again|didn'?t (get|receive)|get a new code|need a new code/i;"
+                    + "var cands=[].slice.call(document.querySelectorAll('button,[role=button],a,div,span')).filter(vis);"
+                    + "var el=cands.find(function(c){var t=norm(c.innerText||c.getAttribute('aria-label')||'');return t.length>0&&t.length<60&&pat.test(t);});"
+                    + "if(!el)return 'missing';"
+                    + "try{el.scrollIntoView({block:'center'});}catch(e){}"
+                    + "try{el.click();}catch(e){}"
+                    + "return 'ok';"
+                    + "})()";
 
     // Finds each signup field by attribute first, then by visible position, fills it with
     // execCommand insertText (real React/FB event path) with a native-setter fallback,
@@ -338,6 +352,11 @@ public final class LiteLane {
     private int disabledTries;
     private int recoverCount;
     private int fillTries;
+    private int fillEmpty;
+    private int emptyChecks;
+    private int blankReloads;
+    private int resendCount;
+    private long resendAt;
     private boolean confirmReported;
     private volatile String pendingCode;
     private String activeCode = "";
@@ -498,6 +517,9 @@ public final class LiteLane {
             case S_CODE_WAIT:
                 tickCodeWait();
                 break;
+            case S_TEXT_CHECK:
+                tickTextCheck();
+                break;
             default:
                 break;
         }
@@ -545,6 +567,22 @@ public final class LiteLane {
                 passwordOk = password.equals(out.optString("passwordValue", ""));
             } catch (Throwable ignored) {}
             if (!(firstOk && lastOk && emailOk && passwordOk)) {
+                if (!firstOk && !lastOk && !emailOk && !passwordOk) {
+                    fillEmpty++;
+                    if (fillEmpty >= 6 && blankReloads < 2) {
+                        blankReloads++;
+                        fillEmpty = 0;
+                        fillTries = 0;
+                        log("form blank · reloading");
+                        stage("opening");
+                        state = S_LOADING;
+                        if (web != null) web.loadUrl(REG_URL);
+                        schedule(1600);
+                        return;
+                    }
+                } else {
+                    fillEmpty = 0;
+                }
                 fillTries++;
                 if (fillTries > 30) {
                     String missing = "";
@@ -554,18 +592,63 @@ public final class LiteLane {
                     if (!passwordOk) missing += " password";
                     fail("form fill failed ·" + missing);
                 } else {
-                    schedule(500);
+                    schedule(450);
                 }
                 return;
             }
             fillTries = 0;
+            fillEmpty = 0;
             verifyRounds = 0;
             comboRounds = 0;
-            stage("filling");
-            comboIndex = 0;
-            comboRetries = 0;
-            state = S_COMBO_OPEN;
-            schedule(60);
+            emptyChecks = 0;
+            state = S_TEXT_CHECK;
+            schedule(340);
+        });
+    }
+
+    private void tickTextCheck() {
+        js(VERIFY_FORM_JS, value -> {
+            if (destroyed || state != S_TEXT_CHECK) return;
+            boolean firstOk = false;
+            boolean lastOk = false;
+            boolean emailOk = false;
+            boolean passwordOk = false;
+            try {
+                JSONObject out = new JSONObject(value);
+                firstOk = first.equals(out.optString("first", ""));
+                lastOk = last.equals(out.optString("last", ""));
+                emailOk = email.equalsIgnoreCase(out.optString("email", ""));
+                passwordOk = password.equals(out.optString("password", ""));
+            } catch (Throwable ignored) {}
+            if (firstOk && lastOk && emailOk && passwordOk) {
+                stage("filling");
+                comboIndex = 0;
+                comboRetries = 0;
+                state = S_COMBO_OPEN;
+                schedule(60);
+                return;
+            }
+            if (!firstOk && !lastOk && !emailOk && !passwordOk) {
+                emptyChecks++;
+                if (emptyChecks >= 4 && blankReloads < 2) {
+                    blankReloads++;
+                    emptyChecks = 0;
+                    fillTries = 0;
+                    log("form blank · reloading");
+                    stage("opening");
+                    state = S_LOADING;
+                    if (web != null) web.loadUrl(REG_URL);
+                    schedule(1600);
+                    return;
+                }
+            }
+            fillTries++;
+            if (fillTries > 30) {
+                fail("form did not hold values");
+            } else {
+                state = S_FILL;
+                schedule(260);
+            }
         });
     }
 
@@ -695,6 +778,7 @@ public final class LiteLane {
                 log("text fields lost · refilling");
                 stage("refilling");
                 fillTries = 0;
+                fillEmpty = 0;
                 comboIndex = 0;
                 comboRetries = 0;
                 state = S_FILL;
@@ -917,6 +1001,7 @@ public final class LiteLane {
         return e.contains("incorrect") || e.contains("wrong code") || e.contains("invalid code")
                 || e.contains("already in use") || e.contains("too many")
                 || e.contains("something went wrong") || e.contains("try again later")
+                || e.contains("error occurred during") || e.contains("during your registration")
                 || e.contains("couldn't") || e.contains("could not")
                 || e.contains("blocked") || e.contains("not allowed") || e.contains("unsupported");
     }
@@ -939,6 +1024,8 @@ public final class LiteLane {
         }
         confirmReported = true;
         confirmAt = System.currentTimeMillis();
+        resendAt = confirmAt + 18000L;
+        resendCount = 0;
         stage("confirm page");
         NativeEngine.laneEvent(lane, EV_CONFIRM, "");
         log("confirmation page reached · waiting for otp");
@@ -953,6 +1040,16 @@ public final class LiteLane {
         }
         String code = pendingCode;
         if (code == null || code.isEmpty()) {
+            long now = System.currentTimeMillis();
+            if (resendCount < 4 && now >= resendAt) {
+                resendAt = now + 32000L;
+                js(RESEND_CODE_JS, value -> {
+                    if ("ok".equals(value)) {
+                        resendCount++;
+                        log("resend requested · " + resendCount);
+                    }
+                });
+            }
             schedule(400);
             return;
         }
