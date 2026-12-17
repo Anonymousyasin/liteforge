@@ -1,16 +1,23 @@
 package com.veqxoo.liteforge;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -51,6 +58,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
     private EditText workersInput;
     private EditText targetInput;
     private EditText otpInput;
+    private EditText passwordInput;
     private TextView statusText;
     private View statusDot;
     private View statusChip;
@@ -113,6 +121,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         workersInput.setText(String.valueOf(prefs.getInt("workers", 1)));
         targetInput.setText(String.valueOf(prefs.getInt("target", 10)));
         otpInput.setText(String.valueOf(prefs.getInt("otp", 240)));
+        ensureStorageAccess();
 
         startBtn.setOnClickListener(v -> startRun());
         stopBtn.setOnClickListener(v -> stopRun());
@@ -135,6 +144,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         workersInput = findViewById(R.id.workersInput);
         targetInput = findViewById(R.id.targetInput);
         otpInput = findViewById(R.id.otpInput);
+        passwordInput = findViewById(R.id.passwordInput);
         statusText = findViewById(R.id.statusText);
         statusDot = findViewById(R.id.statusDot);
         statusChip = findViewById(R.id.statusChip);
@@ -179,6 +189,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         int workers = clamp(parseInt(workersInput, 1), 1, 12);
         int target = clamp(parseInt(targetInput, 10), 1, 999);
         int otp = clamp(parseInt(otpInput, 240), 30, 900);
+        String fixedPassword = passwordInput.getText().toString().trim();
 
         workersInput.setText(String.valueOf(workers));
         targetInput.setText(String.valueOf(target));
@@ -188,7 +199,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         stopAllLanes();
         clearRunUi();
 
-        int result = NativeEngine.start(workers, target, otp);
+        int result = NativeEngine.start(workers, target, otp, fixedPassword);
         if (result != 0) {
             toast("engine busy · stop the old run first");
             return;
@@ -198,7 +209,8 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         runStarted = System.currentTimeMillis();
         updateStatus(true);
         appendLog(0, "run started · " + workers + " lane" + (workers == 1 ? "" : "s")
-                + " · target " + target + " · otp " + otp + "s");
+                + " · target " + target + " · otp " + otp + "s"
+                + " · password " + (fixedPassword.isEmpty() ? "random" : "custom"));
         if (!multiProfile && workers > 1) {
             toast("shared WebView profile · lanes run one at a time");
         }
@@ -514,10 +526,38 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
             accountCount.setText(String.valueOf(accounts.size()));
             accountList.addView(buildAccountRow(account), 0);
 
-            String status = account.optString("status", "created");
+            saveAccount(account);
         } catch (Throwable error) {
             appendLog(0, "account parse failed · " + error.getMessage());
         }
+    }
+
+    private void saveAccount(JSONObject account) {
+        String uid = account.optString("uid", "");
+        if (uid.isEmpty()) return;
+        AccountSheet.appendAsync(uid, account.optString("password", ""),
+                account.optString("twofa", ""), account.optString("cookies", ""),
+                (ok, message) -> appendLog(0, "xlsx · uid " + uid + " · " + message));
+    }
+
+    private void ensureStorageAccess() {
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                if (!Environment.isExternalStorageManager()) {
+                    try {
+                        Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                Uri.parse("package:" + getPackageName()));
+                        startActivity(intent);
+                    } catch (Throwable error) {
+                        startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                    }
+                }
+            } else if (Build.VERSION.SDK_INT >= 23
+                    && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 771);
+            }
+        } catch (Throwable ignored) {}
     }
 
     private View buildAccountRow(JSONObject account) {

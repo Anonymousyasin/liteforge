@@ -49,6 +49,7 @@ std::atomic<int> g_laneSeq{0};
 int g_workers = 1;
 int g_target = 10;
 int g_otpSeconds = 240;
+std::string g_fixedPassword;
 
 struct LaneEvent {
     int type;
@@ -74,6 +75,7 @@ struct Identity {
     std::string first;
     std::string last;
     std::string password;
+    std::string twofa;
     std::string gender;
     int day = 1;
     int month = 1;
@@ -222,6 +224,34 @@ std::string randomPassword(int length) {
     return out;
 }
 
+// RFC 4648 base32 secret (20 random bytes -> 32 chars, no padding), same layout fbforge uses.
+std::string randomTwofaSecret() {
+    static const char b32[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    unsigned char bytes[20];
+    {
+        std::lock_guard<std::mutex> lock(g_rngMutex);
+        for (int i = 0; i < 20; i++) {
+            bytes[i] = static_cast<unsigned char>(g_rng() & 0xFF);
+        }
+    }
+    std::string secret;
+    secret.reserve(32);
+    int buffer = 0;
+    int bits = 0;
+    for (int i = 0; i < 20; i++) {
+        buffer = (buffer << 8) | bytes[i];
+        bits += 8;
+        while (bits >= 5) {
+            secret += b32[(buffer >> (bits - 5)) & 31];
+            bits -= 5;
+        }
+    }
+    if (bits > 0) {
+        secret += b32[(buffer << (5 - bits)) & 31];
+    }
+    return secret;
+}
+
 Identity makeIdentity() {
     Identity identity;
     bool female = rnd(2) == 0;
@@ -234,6 +264,7 @@ Identity makeIdentity() {
     }
     identity.last = LAST[rnd(static_cast<int>(sizeof(LAST) / sizeof(LAST[0])))];
     identity.password = randomPassword(14);
+    identity.twofa = randomTwofaSecret();
     identity.day = 1 + rnd(28);
     identity.month = 1 + rnd(12);
     identity.year = 1988 + rnd(17);
@@ -763,7 +794,9 @@ void recordAccount(int lane, const Identity& identity, const Mailbox& mailbox,
 
     std::string json = "{";
     json += "\"email\":\"" + jsonEscape(mailbox.email) + "\",";
-    json += "\"password\":\"" + jsonEscape(mailbox.password) + "\",";
+    json += "\"password\":\"" + jsonEscape(identity.password) + "\",";
+    json += "\"mailPassword\":\"" + jsonEscape(mailbox.password) + "\",";
+    json += "\"twofa\":\"" + jsonEscape(identity.twofa) + "\",";
     json += "\"uid\":\"" + jsonEscape(uid) + "\",";
     json += "\"status\":\"" + jsonEscape(status) + "\",";
     json += "\"cookies\":\"" + jsonEscape(cookies) + "\",";
@@ -784,6 +817,7 @@ void workerLoop(int index) {
         if (g_attempts.load() >= g_target * 3 + 3) break;
 
         Identity identity = makeIdentity();
+        if (!g_fixedPassword.empty()) identity.password = g_fixedPassword;
         g_attempts.fetch_add(1);
         int lane = g_laneSeq.fetch_add(1) + 1;
         registerLane(lane);
@@ -906,10 +940,11 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_veqxoo_liteforge_NativeEngine_start(JNIEnv* env, jclass clazz,
-                                             jint workers, jint target, jint otpSeconds) {
-    (void) env;
+                                             jint workers, jint target, jint otpSeconds,
+                                             jstring fixedPassword) {
     (void) clazz;
     if (g_activeWorkers.load() > 0) return -1;
+    g_fixedPassword = fixedPassword == nullptr ? "" : fromJava(env, fixedPassword);
 
     g_workers = std::max(1, std::min(12, static_cast<int>(workers)));
     g_target = std::max(1, std::min(999, static_cast<int>(target)));

@@ -7,7 +7,7 @@ public final class NativeEngine {
 
     private NativeEngine() {}
 
-    public static native int start(int workers, int target, int otpSeconds);
+    public static native int start(int workers, int target, int otpSeconds, String password);
 
     public static native void stop();
 
