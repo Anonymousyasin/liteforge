@@ -211,7 +211,7 @@ public final class AccessGate {
         footerParams.topMargin = dp(16);
         card.addView(footer, footerParams);
 
-        TextView admin = text("ADMIN", 8, "#6E6459", true);
+        TextView admin = text("ADMIN", 8, "#6E6459", Typeface.BOLD);
         admin.setLetterSpacing(0.18f);
         admin.setPadding(dp(2), dp(6), dp(2), dp(6));
         admin.setOnClickListener(v -> activity.startActivity(
@@ -221,7 +221,7 @@ public final class AccessGate {
         View footerSpacer = new View(activity);
         footer.addView(footerSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
-        TextView dev = text("DEV · VANTA", 8, "#6E6459", false);
+        TextView dev = text("DEV · VANTA", 8, "#6E6459", Typeface.NORMAL);
         dev.setLetterSpacing(0.18f);
         footer.addView(dev);
 
