@@ -413,6 +413,9 @@ public final class AccessKeys {
 
     public static long parseIso(String iso) {
         if (iso == null || iso.isEmpty() || "null".equals(iso)) return 0L;
+        if ("unlimited".equalsIgnoreCase(iso.trim()) || "infinity".equalsIgnoreCase(iso.trim())) {
+            return Long.MAX_VALUE;
+        }
         try {
             String value = iso.trim().replace("+00:00", "Z");
             int dot = value.indexOf('.');
@@ -433,6 +436,7 @@ public final class AccessKeys {
     }
 
     public static String date(long millis) {
+        if (millis == Long.MAX_VALUE) return "unlimited";
         SimpleDateFormat format = new SimpleDateFormat("MMM d, HH:mm", Locale.US);
         return format.format(new Date(millis));
     }

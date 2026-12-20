@@ -438,7 +438,7 @@ public final class AdminKeysActivity extends Activity {
         fieldParams.topMargin = dp(5);
         form.addView(owner, fieldParams);
 
-        TextView durationLabel = text("DURATION · DAYS", 8, MUTED, true);
+        TextView durationLabel = text("DURATION · DAYS · 0 = ∞", 8, MUTED, true);
         durationLabel.setLetterSpacing(0.12f);
         LinearLayout.LayoutParams durationLabelParams = matchWrap();
         durationLabelParams.topMargin = dp(12);
@@ -465,7 +465,7 @@ public final class AdminKeysActivity extends Activity {
             preset.setOnClickListener(v -> duration.setText(String.valueOf(day)));
         }
 
-        TextView limitLabel = text("DEVICE LIMIT", 8, MUTED, true);
+        TextView limitLabel = text("DEVICE LIMIT · 0 = ∞", 8, MUTED, true);
         limitLabel.setLetterSpacing(0.12f);
         LinearLayout.LayoutParams limitLabelParams = matchWrap();
         limitLabelParams.topMargin = dp(12);
@@ -506,8 +506,8 @@ public final class AdminKeysActivity extends Activity {
                 .create();
         dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
                 .setOnClickListener(v -> {
-                    int daysValue = clamp(parse(duration, 7), 1, 3650);
-                    int limitValue = clamp(parse(limit, 1), 1, 20);
+                    int daysValue = clamp(parse(duration, 7), 0, 3650);
+                    int limitValue = clamp(parse(limit, 1), 0, 20);
                     AccessKeys.adminCreate(adminKey, daysValue, limitValue,
                             hwid.getText().toString().trim(),
                             model.getText().toString().trim(),
