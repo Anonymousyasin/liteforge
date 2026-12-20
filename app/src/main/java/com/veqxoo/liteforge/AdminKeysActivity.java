@@ -210,6 +210,17 @@ public final class AdminKeysActivity extends Activity {
         actions.addView(refresh, new LinearLayout.LayoutParams(0, dp(38), 1f));
         refresh.setOnClickListener(v -> refreshAll());
 
+        TextView users = action("USERS", MOSS, false);
+        LinearLayout.LayoutParams usersParams = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        usersParams.leftMargin = dp(8);
+        actions.addView(users, usersParams);
+        users.setOnClickListener(v -> {
+            android.content.Intent intent = new android.content.Intent(
+                    this, AdminUsersActivity.class);
+            intent.putExtra("admin", adminKey);
+            startActivity(intent);
+        });
+
         TextView logout = action("DISCONNECT", MUTED, false);
         LinearLayout.LayoutParams logoutParams = new LinearLayout.LayoutParams(0, dp(38), 1f);
         logoutParams.leftMargin = dp(8);
@@ -419,14 +430,22 @@ public final class AdminKeysActivity extends Activity {
         form.setPadding(dp(18), dp(6), dp(18), dp(6));
         form.setBackgroundColor(Color.parseColor("#14110F"));
 
+        TextView nameLabel = text("USER NAME", 8, MUTED, true);
+        nameLabel.setLetterSpacing(0.12f);
+        form.addView(nameLabel);
+        EditText owner = field("e.g. dj");
+        LinearLayout.LayoutParams fieldParams = matchWrap();
+        fieldParams.topMargin = dp(5);
+        form.addView(owner, fieldParams);
+
         TextView durationLabel = text("DURATION · DAYS", 8, MUTED, true);
         durationLabel.setLetterSpacing(0.12f);
-        form.addView(durationLabel);
+        LinearLayout.LayoutParams durationLabelParams = matchWrap();
+        durationLabelParams.topMargin = dp(12);
+        form.addView(durationLabel, durationLabelParams);
         EditText duration = field("7");
         duration.setText("7");
         duration.setInputType(InputType.TYPE_CLASS_NUMBER);
-        LinearLayout.LayoutParams fieldParams = matchWrap();
-        fieldParams.topMargin = dp(5);
         form.addView(duration, fieldParams);
 
         LinearLayout presets = new LinearLayout(this);
@@ -492,7 +511,8 @@ public final class AdminKeysActivity extends Activity {
                     AccessKeys.adminCreate(adminKey, daysValue, limitValue,
                             hwid.getText().toString().trim(),
                             model.getText().toString().trim(),
-                            bulk.isChecked(), (ok, body, message) -> {
+                            bulk.isChecked(),
+                            owner.getText().toString().trim(), (ok, body, message) -> {
                                 toast(message);
                                 if (ok) {
                                     dialog.dismiss();

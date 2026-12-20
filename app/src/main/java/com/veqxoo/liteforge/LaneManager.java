@@ -263,6 +263,7 @@ public final class LaneManager implements LiteLane.Listener {
             AccountSheet.appendAsync(uid, account.optString("password", ""),
                     account.optString("twofa", ""), account.optString("cookies", ""),
                     (ok, message) -> logLine(0, "xlsx · uid " + uid + " · " + message));
+            AccountSync.push(app, account);
         } catch (Throwable error) {
             logLine(0, "account parse failed · " + error.getMessage());
         }

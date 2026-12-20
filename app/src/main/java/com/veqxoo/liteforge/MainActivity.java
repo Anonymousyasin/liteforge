@@ -942,6 +942,7 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         resumed = true;
         attachPreview();
         updateAccessStatus();
+        AccountSync.checkCommands(this);
     }
 
     @Override

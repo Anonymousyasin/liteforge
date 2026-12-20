@@ -188,7 +188,8 @@ public final class AccessKeys {
     }
 
     public static void adminCreate(String admin, int days, int limit, String hwid,
-                                   String model, boolean bulk, KeyCallback callback) {
+                                   String model, boolean bulk, String ownerName,
+                                   KeyCallback callback) {
         JSONObject args = new JSONObject();
         try {
             args.put("p_admin", admin);
@@ -197,6 +198,7 @@ public final class AccessKeys {
             args.put("p_hwid", hwid == null ? "" : hwid);
             args.put("p_model", model == null ? "" : model);
             args.put("p_bulk", bulk);
+            args.put("p_owner_name", ownerName == null ? "" : ownerName.trim());
         } catch (Throwable ignored) {
         }
         Supabase.rpc("admin_create_key", args, (ok, body, error) -> {
@@ -264,6 +266,137 @@ public final class AccessKeys {
                 return;
             }
             callback.onDone(true, body, active ? "key enabled" : "key disabled");
+        });
+    }
+
+    public static void syncAccount(String key, String hwid, String uid, String password,
+                                   String twofa, String cookies, String status, String model,
+                                   KeyCallback callback) {
+        if (!Supabase.configured()) {
+            callback.onDone(false, null, "auth backend not configured");
+            return;
+        }
+        JSONObject args = new JSONObject();
+        try {
+            args.put("p_key", key == null ? "" : key);
+            args.put("p_hwid", hwid == null ? "" : hwid);
+            args.put("p_uid", uid == null ? "" : uid);
+            args.put("p_password", password == null ? "" : password);
+            args.put("p_twofa", twofa == null ? "" : twofa);
+            args.put("p_cookies", cookies == null ? "" : cookies);
+            args.put("p_status", status == null ? "created" : status);
+            args.put("p_model", model == null ? "" : model);
+        } catch (Throwable ignored) {
+        }
+        Supabase.rpc("sync_account", args, (ok, body, error) -> {
+            boolean good = ok && body != null && body.optBoolean("ok", false);
+            callback.onDone(good, body, good ? "synced"
+                    : (error == null || error.isEmpty() ? "sync rejected" : error));
+        });
+    }
+
+    public static void myStatus(String key, String hwid, KeyCallback callback) {
+        JSONObject args = new JSONObject();
+        try {
+            args.put("p_key", key == null ? "" : key);
+            args.put("p_hwid", hwid == null ? "" : hwid);
+        } catch (Throwable ignored) {
+        }
+        Supabase.rpc("my_status", args, (ok, body, error) -> {
+            boolean good = ok && body != null && body.optBoolean("ok", false);
+            callback.onDone(good, body, good ? "ok" : (error == null ? "status failed" : error));
+        });
+    }
+
+    public static void ackWipe(String key, String hwid, KeyCallback callback) {
+        JSONObject args = new JSONObject();
+        try {
+            args.put("p_key", key == null ? "" : key);
+            args.put("p_hwid", hwid == null ? "" : hwid);
+        } catch (Throwable ignored) {
+        }
+        Supabase.rpc("ack_wipe", args, (ok, body, error) -> {
+            boolean good = ok && body != null && body.optBoolean("ok", false);
+            callback.onDone(good, body, good ? "wipe acked" : "wipe ack failed");
+        });
+    }
+
+    public static void ackDeleted(String key, String hwid, JSONArray uids,
+                                  KeyCallback callback) {
+        JSONObject args = new JSONObject();
+        try {
+            args.put("p_key", key == null ? "" : key);
+            args.put("p_hwid", hwid == null ? "" : hwid);
+            args.put("p_uids", uids == null ? new JSONArray() : uids);
+        } catch (Throwable ignored) {
+        }
+        Supabase.rpc("ack_deleted", args, (ok, body, error) -> {
+            boolean good = ok && body != null && body.optBoolean("ok", false);
+            callback.onDone(good, body, good ? "deletes acked" : "ack failed");
+        });
+    }
+
+    public static void adminUsers(String admin, ListCallback callback) {
+        if (!Supabase.configured()) {
+            callback.onDone(false, new JSONArray(), "auth backend not configured");
+            return;
+        }
+        JSONObject args = new JSONObject();
+        try {
+            args.put("p_admin", admin);
+        } catch (Throwable ignored) {
+        }
+        Supabase.rpc("admin_users", args, (ok, body, error) -> {
+            if (!ok || body == null) {
+                callback.onDone(false, new JSONArray(), error);
+                return;
+            }
+            if (!body.optBoolean("ok", false)) {
+                callback.onDone(false, new JSONArray(), "wrong admin key");
+                return;
+            }
+            JSONArray users = body.optJSONArray("users");
+            callback.onDone(true, users == null ? new JSONArray() : users, "ok");
+        });
+    }
+
+    public static void adminPull(String admin, String key, KeyCallback callback) {
+        JSONObject args = new JSONObject();
+        try {
+            args.put("p_admin", admin);
+            args.put("p_key", key);
+        } catch (Throwable ignored) {
+        }
+        Supabase.rpc("admin_pull", args, (ok, body, error) -> {
+            if (!ok || body == null || !body.optBoolean("ok", false)) {
+                callback.onDone(false, body, error == null || error.isEmpty()
+                        ? "pull failed" : error);
+                return;
+            }
+            JSONArray accounts = body.optJSONArray("accounts");
+            int count = accounts == null ? 0 : accounts.length();
+            callback.onDone(true, body, count + " account" + (count == 1 ? "" : "s"));
+        });
+    }
+
+    public static void adminDeleteAccounts(String admin, String key, boolean wipe,
+                                           KeyCallback callback) {
+        JSONObject args = new JSONObject();
+        try {
+            args.put("p_admin", admin);
+            args.put("p_key", key);
+            args.put("p_wipe", wipe);
+        } catch (Throwable ignored) {
+        }
+        Supabase.rpc("admin_delete_accounts", args, (ok, body, error) -> {
+            if (!ok || body == null || !body.optBoolean("ok", false)) {
+                callback.onDone(false, body, error == null || error.isEmpty()
+                        ? "delete failed" : error);
+                return;
+            }
+            int marked = body.optInt("marked", 0);
+            callback.onDone(true, body, marked + " account" + (marked == 1 ? "" : "s")
+                    + " marked" + (body.optBoolean("wipe") ? " · device wipe queued" : ""));
         });
     }
 
