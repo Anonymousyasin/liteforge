@@ -228,7 +228,7 @@ public final class AdminKeysActivity extends Activity {
         root.addView(countLabel, countParams);
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setScrollbarsDisabled();
+        scroll.setVerticalScrollBarEnabled(false);
         LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         scrollParams.topMargin = dp(4);
