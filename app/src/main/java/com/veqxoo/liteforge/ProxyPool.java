@@ -461,7 +461,7 @@ public final class ProxyPool {
                 guard++;
             } while (line != null && !line.isEmpty() && guard < 80);
 
-            SSLSocket ssl = (SSLSocket) SSLSocketFactory.getDefault()
+            SSLSocket ssl = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault())
                     .createSocket(raw, targetHost, targetPort, true);
             ssl.setSoTimeout(9000);
             try {
