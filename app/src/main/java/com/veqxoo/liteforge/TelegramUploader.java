@@ -23,6 +23,9 @@ public final class TelegramUploader {
         void onDone(boolean ok, String message);
     }
 
+    public static final String DEFAULT_TOKEN =
+            "9211095386:AAHcLeWt_VPeemlfoeDibJcg9H5R3tNeTt0";
+
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final String UA = "LiteForge/1.1";
 
@@ -69,7 +72,7 @@ public final class TelegramUploader {
                             ok = true;
                             message = chatId;
                         } else {
-                            message = "no chat found · message the bot first";
+                            message = "no chat yet · message @aviator_sgnal_bot once, then retry";
                         }
                     } else {
                         message = "telegram · " + json.optString("description", "http " + code);

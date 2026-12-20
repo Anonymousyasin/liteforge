@@ -25,9 +25,6 @@ import org.json.JSONObject;
 // Floating control panel: draggable by the header, resizable from the corner grip.
 public final class FloatingService extends Service implements LaneManager.Listener {
 
-    private static final String CHANNEL_ID = "floating";
-    private static final int NOTIFICATION_ID = 4108;
-
     private WindowManager windowManager;
     private FrameLayout root;
     private WindowManager.LayoutParams params;
@@ -274,20 +271,14 @@ public final class FloatingService extends Service implements LaneManager.Listen
         try {
             JSONObject stats = new JSONObject(NativeEngine.stats());
             detailView.setText(stats.optInt("created") + " made · "
-                    + stats.optInt("active") + " live · " + stats.optInt("failed")
-                    + " fail · " + ProxyPool.summary());
+                    + stats.optInt("active") + " live · " + stats.optInt("failed") + " fail");
         } catch (Throwable ignored) {
-            detailView.setText(ProxyPool.summary());
+            detailView.setText("engine idle");
         }
     }
 
     @Override
     public void onRunningChanged(boolean running) {
-        refresh();
-    }
-
-    @Override
-    public void onProxyStatus(String status) {
         refresh();
     }
 

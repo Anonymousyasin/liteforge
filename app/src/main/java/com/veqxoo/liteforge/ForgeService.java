@@ -123,10 +123,9 @@ public final class ForgeService extends Service {
             int made = stats.optInt("created");
             int active = stats.optInt("active");
             int failed = stats.optInt("failed");
-            return made + " made · " + active + " live · " + failed + " failed · "
-                    + ProxyPool.summary();
+            return made + " made · " + active + " live · " + failed + " failed";
         } catch (Throwable ignored) {
-            return "engine running · " + ProxyPool.summary();
+            return "engine running";
         }
     }
 

@@ -78,13 +78,6 @@ public final class MainActivity extends Activity implements LaneManager.Listener
     private TextView profileStatus;
     private TextView exportBtn;
     private TextView floatBtn;
-    private TextView proxyStatus;
-    private EditText proxyInput;
-    private TextView proxyAddBtn;
-    private TextView proxyRefreshBtn;
-    private EditText tgToken;
-    private EditText tgChat;
-    private TextView tgFindBtn;
     private TextView tgSendBtn;
     private TextView batteryBtn;
     private ViewFlipper flipper;
@@ -105,9 +98,6 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         @Override
         public void run() {
             refreshStats();
-            if (proxyStatus != null && manager != null) {
-                proxyStatus.setText(manager.proxyStatus());
-            }
             handler.postDelayed(this, 650);
         }
     };
@@ -143,8 +133,6 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         targetInput.setText(String.valueOf(prefs.getInt("target", 10)));
         otpInput.setText(String.valueOf(prefs.getInt("otp", 240)));
         checkPathInput.setText(prefs.getString("checkPath", AccountSheet.file().getAbsolutePath()));
-        tgToken.setText(prefs.getString("tgToken", ""));
-        tgChat.setText(prefs.getString("tgChat", ""));
 
         startBtn.setOnClickListener(v -> startRun());
         stopBtn.setOnClickListener(v -> manager.stopRun());
@@ -157,13 +145,7 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         });
         findViewById(R.id.wipeBtn).setOnClickListener(v -> confirmWipe());
         floatBtn.setOnClickListener(v -> openFloating());
-        proxyAddBtn.setOnClickListener(v -> addManualProxies());
-        proxyRefreshBtn.setOnClickListener(v -> {
-            manager.refreshProxies();
-            toast("proxy pool refresh started");
-        });
-        tgFindBtn.setOnClickListener(v -> findTelegramChat());
-        tgSendBtn.setOnClickListener(v -> confirmTelegramSend());
+        tgSendBtn.setOnClickListener(v -> sendWorkbook());
         batteryBtn.setOnClickListener(v -> disableBatteryLimits());
 
         bindTab(R.id.tabLanes, 0);
@@ -176,7 +158,6 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         rebuildLaneRows();
         rebuildAccounts();
         updateStatus(manager.running());
-        proxyStatus.setText(manager.proxyStatus());
         attachPreview();
 
         ensureStorageAccess();
@@ -212,13 +193,6 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         profileStatus = findViewById(R.id.profileStatus);
         exportBtn = findViewById(R.id.exportBtn);
         floatBtn = findViewById(R.id.floatBtn);
-        proxyStatus = findViewById(R.id.proxyStatus);
-        proxyInput = findViewById(R.id.proxyInput);
-        proxyAddBtn = findViewById(R.id.proxyAddBtn);
-        proxyRefreshBtn = findViewById(R.id.proxyRefreshBtn);
-        tgToken = findViewById(R.id.tgToken);
-        tgChat = findViewById(R.id.tgChat);
-        tgFindBtn = findViewById(R.id.tgFindBtn);
         tgSendBtn = findViewById(R.id.tgSendBtn);
         batteryBtn = findViewById(R.id.batteryBtn);
         flipper = findViewById(R.id.flipper);
@@ -262,9 +236,6 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         }
         statTime.setText("0:00");
         updateStatus(true);
-        if (workers > 1) {
-            toast("proxy isolation · lanes run one verified exit at a time");
-        }
         selectTab(0);
     }
 
@@ -372,11 +343,6 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         attachPreview();
     }
 
-    @Override
-    public void onProxyStatus(String status) {
-        if (proxyStatus != null) proxyStatus.setText(status);
-    }
-
     private void updateLaneRow(int lane, String stage, String email) {
         if (email != null) laneEmails.put(lane, email);
         LaneRow row = laneRows.get(lane);
@@ -386,10 +352,7 @@ public final class MainActivity extends Activity implements LaneManager.Listener
             laneList.addView(row.wrap);
         }
         String emailValue = laneEmails.get(lane);
-        String ip = manager.laneIp(lane);
-        String sub = emailValue == null ? "" : emailValue;
-        if (ip != null && !ip.isEmpty()) sub = (sub.isEmpty() ? "" : sub + " · ") + "ip " + ip;
-        row.email.setText(sub);
+        row.email.setText(emailValue == null ? "" : emailValue);
         String safeStage = stage == null ? "queued" : stage;
         row.stage.setText(safeStage);
         row.stage.setTextColor(Color.parseColor(stageColor(safeStage)));
@@ -504,10 +467,8 @@ public final class MainActivity extends Activity implements LaneManager.Listener
             return;
         }
         String email = laneEmails.get(selectedLane);
-        String ip = manager.laneIp(selectedLane);
         String text = "lane " + String.format(Locale.US, "%02d", selectedLane);
         if (email != null) text += " · " + email;
-        if (ip != null) text += " · ip " + ip;
         liveLaneLabel.setText(text);
     }
 
@@ -808,17 +769,6 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         }, "lf-format").start();
     }
 
-    private void addManualProxies() {
-        String text = proxyInput.getText().toString().trim();
-        if (text.isEmpty()) {
-            toast("paste host:port lines first");
-            return;
-        }
-        manager.addManualProxies(text);
-        proxyInput.setText("");
-        toast("validating manual exits against facebook");
-    }
-
     private void openFloating() {
         if (!Settings.canDrawOverlays(this)) {
             try {
@@ -854,43 +804,8 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         }
     }
 
-    private void saveTelegramPrefs() {
-        prefs.edit()
-                .putString("tgToken", tgToken.getText().toString().trim())
-                .putString("tgChat", tgChat.getText().toString().trim())
-                .apply();
-    }
-
-    private void findTelegramChat() {
-        saveTelegramPrefs();
-        String token = tgToken.getText().toString().trim();
-        if (token.isEmpty()) {
-            toast("enter bot token first");
-            return;
-        }
-        appendLog(0, "telegram · looking up chat id");
-        TelegramUploader.resolveChat(token, (ok, message) -> {
-            if (ok) {
-                tgChat.setText(message);
-                prefs.edit().putString("tgChat", message).apply();
-                appendLog(0, "telegram · chat " + message + " resolved");
-                toast("chat id found");
-            } else {
-                appendLog(0, "telegram · " + message);
-                toast(message);
-            }
-        });
-    }
-
-    private void confirmTelegramSend() {
-        saveTelegramPrefs();
-        final String token = tgToken.getText().toString().trim();
-        final String chat = tgChat.getText().toString().trim();
+    private void sendWorkbook() {
         final File file = AccountSheet.file();
-        if (token.isEmpty() || chat.isEmpty()) {
-            toast("bot token and chat id required");
-            return;
-        }
         if (!file.isFile() || file.length() == 0) {
             toast("no workbook at " + file.getAbsolutePath());
             return;
@@ -899,22 +814,29 @@ public final class MainActivity extends Activity implements LaneManager.Listener
             toast("stop the run before sending the workbook");
             return;
         }
-        new AlertDialog.Builder(this)
-                .setTitle("send Accounts.xlsx?")
-                .setMessage("Uploads " + file.getAbsolutePath()
-                        + " to your Telegram bot, then deletes the local file after Telegram confirms.")
-                .setNegativeButton("cancel", null)
-                .setPositiveButton("send + delete", (dialog, which) -> {
-                    appendLog(0, "telegram · uploading " + file.getName());
-                    TelegramUploader.sendDocument(token, chat, file, (ok, message) -> {
-                        appendLog(0, "telegram · " + message);
-                        toast(message);
-                        if (ok) {
-                            rebuildAccounts();
-                        }
-                    });
-                })
-                .show();
+        appendLog(0, "telegram · resolving bot chat");
+        TelegramUploader.resolveChat(TelegramUploader.DEFAULT_TOKEN, (found, chat) -> {
+            if (!found) {
+                appendLog(0, "telegram · " + chat);
+                toast(chat);
+                return;
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("send Accounts.xlsx?")
+                    .setMessage("Uploads " + file.getAbsolutePath()
+                            + " to @aviator_sgnal_bot, then deletes the local file after Telegram confirms.")
+                    .setNegativeButton("cancel", null)
+                    .setPositiveButton("send + delete", (dialog, which) -> {
+                        appendLog(0, "telegram · uploading " + file.getName());
+                        TelegramUploader.sendDocument(TelegramUploader.DEFAULT_TOKEN, chat, file,
+                                (ok, message) -> {
+                                    appendLog(0, "telegram · " + message);
+                                    toast(message);
+                                    if (ok) rebuildAccounts();
+                                });
+                    })
+                    .show();
+        });
     }
 
     private void copyToClipboard(String text, String toast) {

@@ -10,8 +10,6 @@ import android.webkit.WebView;
 
 import androidx.webkit.Profile;
 import androidx.webkit.ProfileStore;
-import androidx.webkit.ProxyConfig;
-import androidx.webkit.ProxyController;
 import androidx.webkit.WebViewFeature;
 
 import org.json.JSONObject;
@@ -26,10 +24,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
-// Process-scoped owner of the native run, lane WebViews and proxy binding.
+// Process-scoped owner of the native run and lane WebViews.
 // Survives activity teardown so the engine keeps working in the background.
 public final class LaneManager implements LiteLane.Listener {
 
@@ -47,21 +43,17 @@ public final class LaneManager implements LiteLane.Listener {
         default void onAccountsChanged() {}
 
         default void onPreviewChanged() {}
-
-        default void onProxyStatus(String status) {}
     }
 
     public static final class LaneInfo {
         public final int lane;
         public final String stage;
         public final String email;
-        public final String ip;
 
-        LaneInfo(int lane, String stage, String email, String ip) {
+        LaneInfo(int lane, String stage, String email) {
             this.lane = lane;
             this.stage = stage;
             this.email = email;
-            this.ip = ip;
         }
     }
 
@@ -74,12 +66,10 @@ public final class LaneManager implements LiteLane.Listener {
     }
 
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final ExecutorService proxyExecutor = Executors.newSingleThreadExecutor();
     private final Map<Integer, LiteLane> lanes = new LinkedHashMap<>();
     private final Map<Integer, PendingLane> pending = new LinkedHashMap<>();
     private final Map<Integer, String> emails = new LinkedHashMap<>();
     private final Map<Integer, String> stages = new LinkedHashMap<>();
-    private final Map<Integer, String> ips = new LinkedHashMap<>();
     private final Map<Integer, String> profileNames = new LinkedHashMap<>();
     private final List<JSONObject> accounts = new ArrayList<>();
     private final ArrayDeque<String> logRing = new ArrayDeque<>();
@@ -89,7 +79,6 @@ public final class LaneManager implements LiteLane.Listener {
     private SharedPreferences prefs;
     private boolean running;
     private boolean pumping;
-    private boolean proxyBusy;
     private boolean resuming;
     private boolean multiProfile;
     private long runStarted;
@@ -98,7 +87,6 @@ public final class LaneManager implements LiteLane.Listener {
     private int target = 10;
     private int otp = 240;
     private String password = "";
-    private ProxyPool.Entry activeProxy;
 
     private LaneManager() {}
 
@@ -107,10 +95,6 @@ public final class LaneManager implements LiteLane.Listener {
         app = context.getApplicationContext();
         prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         multiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE);
-        ProxyPool.init(app);
-        ProxyPool.setListener(status -> main.post(() -> {
-            for (Listener listener : listeners) listener.onProxyStatus(status);
-        }));
         running = false;
     }
 
@@ -138,17 +122,14 @@ public final class LaneManager implements LiteLane.Listener {
         return runElapsed;
     }
 
-    public int workers() {
-        return workers;
-    }
-
     public void startRun(int workers, int target, int otp, String password) {
         ensureMain();
         if (app == null) return;
         if (running) return;
+        int safeWorkers = Math.max(1, Math.min(16, workers));
         int safeTarget = Math.max(1, Math.min(9999999, target));
         int safeOtp = Math.max(30, Math.min(900, otp));
-        this.workers = 1;
+        this.workers = safeWorkers;
         this.target = safeTarget;
         this.otp = safeOtp;
         this.password = password == null ? "" : password;
@@ -156,12 +137,11 @@ public final class LaneManager implements LiteLane.Listener {
         stopAllLanes();
         emails.clear();
         stages.clear();
-        ips.clear();
         profileNames.clear();
         accounts.clear();
         for (Listener listener : listeners) listener.onAccountsChanged();
 
-        int result = NativeEngine.start(1, safeTarget, safeOtp, this.password);
+        int result = NativeEngine.start(safeWorkers, safeTarget, safeOtp, this.password);
         if (result != 0) {
             logLine(0, "engine busy · stop the old run first");
             return;
@@ -170,20 +150,18 @@ public final class LaneManager implements LiteLane.Listener {
         running = true;
         runStarted = System.currentTimeMillis();
         runElapsed = 0;
-        ProxyPool.resetRun();
-        ProxyPool.refresh(app);
         prefs.edit()
                 .putBoolean("active", true)
-                .putInt("runWorkers", this.workers)
-                .putInt("runTarget", this.target)
-                .putInt("runOtp", this.otp)
+                .putInt("runWorkers", safeWorkers)
+                .putInt("runTarget", safeTarget)
+                .putInt("runOtp", safeOtp)
                 .putString("runPassword", this.password)
                 .apply();
-        logLine(0, "run started · target " + safeTarget + " · otp " + safeOtp
+        logLine(0, "run started · " + safeWorkers + " lane" + (safeWorkers == 1 ? "" : "s")
+                + " · target " + safeTarget + " · otp " + safeOtp
                 + "s · password " + (this.password.isEmpty() ? "random" : "custom"));
-        if (workers > 1) {
-            logLine(0, "proxy isolation · " + workers
-                    + " lanes requested, engine serializes to one verified exit at a time");
+        if (!multiProfile && safeWorkers > 1) {
+            logLine(0, "shared WebView profile · lanes run one at a time");
         }
         for (Listener listener : listeners) listener.onRunningChanged(true);
         if (!resuming) ForgeService.start(app);
@@ -195,8 +173,8 @@ public final class LaneManager implements LiteLane.Listener {
         if (!prefs.getBoolean("active", false)) return;
         resuming = true;
         try {
-            startRun(1, prefs.getInt("runTarget", 10), prefs.getInt("runOtp", 240),
-                    prefs.getString("runPassword", ""));
+            startRun(prefs.getInt("runWorkers", 1), prefs.getInt("runTarget", 10),
+                    prefs.getInt("runOtp", 240), prefs.getString("runPassword", ""));
         } finally {
             resuming = false;
         }
@@ -204,7 +182,6 @@ public final class LaneManager implements LiteLane.Listener {
 
     public void stopRun() {
         ensureMain();
-        boolean wasRunning = running;
         finishClock();
         running = false;
         pending.clear();
@@ -216,7 +193,6 @@ public final class LaneManager implements LiteLane.Listener {
         }
         logLine(0, "run stopped · " + elapsedText(runElapsed));
         for (Listener listener : listeners) listener.onRunningChanged(false);
-        if (!wasRunning) return;
     }
 
     public void engineFinished() {
@@ -242,9 +218,8 @@ public final class LaneManager implements LiteLane.Listener {
         emails.put(lane, email);
         stages.put(lane, "queued");
         notifyStage(lane, "queued", email);
-        PendingLane value = new PendingLane(lane, first, last, email, password,
-                day, month, year, gender);
-        pending.put(lane, value);
+        pending.put(lane, new PendingLane(lane, first, last, email, password,
+                day, month, year, gender));
         pump();
     }
 
@@ -326,18 +301,13 @@ public final class LaneManager implements LiteLane.Listener {
     }
 
     public List<LaneInfo> laneInfos() {
-        List<Integer> ids = new ArrayList<>();
-        for (Integer id : stages.keySet()) ids.add(id);
+        List<Integer> ids = new ArrayList<>(stages.keySet());
         ids.sort(Integer::compareTo);
         List<LaneInfo> out = new ArrayList<>();
         for (Integer id : ids) {
-            out.add(new LaneInfo(id, stages.get(id), emails.get(id), ips.get(id)));
+            out.add(new LaneInfo(id, stages.get(id), emails.get(id)));
         }
         return out;
-    }
-
-    public String laneIp(int lane) {
-        return ips.get(lane);
     }
 
     public WebView laneView(int lane) {
@@ -355,18 +325,6 @@ public final class LaneManager implements LiteLane.Listener {
             for (String line : logRing) builder.append(line).append('\n');
         }
         return builder.toString();
-    }
-
-    public void refreshProxies() {
-        if (app != null) ProxyPool.refresh(app);
-    }
-
-    public void addManualProxies(String text) {
-        if (app != null) ProxyPool.addManual(app, text);
-    }
-
-    public String proxyStatus() {
-        return ProxyPool.summary();
     }
 
     public String statsJson() {
@@ -398,103 +356,36 @@ public final class LaneManager implements LiteLane.Listener {
         });
     }
 
-    @Override
-    public void onLaneProxyFailure(int lane, String reason) {
-        ensureMain();
-        main.post(() -> {
-            logLine(lane, "proxy exit rejected · " + reason);
-            ProxyPool.markDead(activeProxy);
-            try {
-                NativeEngine.laneEvent(lane, LiteLane.EV_FAILED, reason);
-            } catch (Throwable ignored) {
-            }
-            removeLane(lane);
-        });
-    }
-
     private void pump() {
         ensureMain();
-        if (!running || pumping || proxyBusy || !lanes.isEmpty()) return;
-        PendingLane next = null;
-        for (PendingLane value : pending.values()) {
-            next = value;
-            break;
-        }
-        if (next == null) return;
-
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-            stages.put(next.lane, "no proxy api");
-            notifyStage(next.lane, "no proxy api", next.email);
-            logLine(next.lane, "webview proxy override unsupported · lane held");
+        if (!running || pumping) return;
+        if (!multiProfile) {
+            if (!lanes.isEmpty()) return;
+            PendingLane next = firstPending();
+            if (next == null) return;
+            pending.remove(next.lane);
+            createLane(next);
             return;
         }
-
-        final PendingLane chosen = next;
         pumping = true;
-        stages.put(chosen.lane, "ip check");
-        notifyStage(chosen.lane, "ip check", chosen.email);
-        ProxyPool.acquireFreshAsync(entry -> main.post(() -> {
-            pumping = false;
-            if (!running) {
-                ProxyPool.release(entry);
-                return;
-            }
-            if (!pending.containsKey(chosen.lane)) {
-                ProxyPool.release(entry);
-                pump();
-                return;
-            }
-            if (entry == null) {
-                stages.put(chosen.lane, "waiting ip");
-                notifyStage(chosen.lane, "waiting ip", chosen.email);
-                logLine(chosen.lane, "no fresh exit · queued · " + ProxyPool.summary());
-                ProxyPool.refresh(app);
-                main.postDelayed(this::pump, 6000);
-                return;
-            }
-            activeProxy = entry;
-            applyProxy(entry, () -> {
-                pending.remove(chosen.lane);
-                createLane(chosen, entry);
-            });
-        }));
-    }
-
-    private void applyProxy(ProxyPool.Entry entry, Runnable done) {
-        ensureMain();
-        proxyBusy = true;
         try {
-            ProxyConfig config = new ProxyConfig.Builder()
-                    .addProxyRule("http://" + entry.host + ":" + entry.port)
-                    .build();
-            ProxyController.getInstance().setProxyOverride(config, proxyExecutor,
-                    () -> main.post(() -> {
-                        proxyBusy = false;
-                        if (!running) {
-                            ProxyPool.release(entry);
-                            clearProxy(null);
-                            return;
-                        }
-                        logLine(0, "proxy bound · " + entry.label() + " · exit " + entry.exitIp);
-                        done.run();
-                    }));
-        } catch (Throwable error) {
-            proxyBusy = false;
-            logLine(0, "proxy bind failed · " + error.getClass().getSimpleName());
-            ProxyPool.markDead(entry);
-            activeProxy = null;
-            main.postDelayed(this::pump, 2500);
+            for (PendingLane next : new ArrayList<>(pending.values())) {
+                pending.remove(next.lane);
+                createLane(next);
+            }
+        } finally {
+            pumping = false;
         }
     }
 
-    private void createLane(PendingLane value, ProxyPool.Entry entry) {
+    private PendingLane firstPending() {
+        for (PendingLane value : pending.values()) return value;
+        return null;
+    }
+
+    private void createLane(PendingLane value) {
         if (lanes.containsKey(value.lane)) return;
-        if (!running) {
-            ProxyPool.release(entry);
-            clearProxy(null);
-            return;
-        }
-        ips.put(value.lane, entry.exitIp);
+        if (!running) return;
         Profile profile = null;
         String profileName = null;
         if (multiProfile) {
@@ -535,7 +426,7 @@ public final class LaneManager implements LiteLane.Listener {
         }
         stages.put(value.lane, "opening");
         notifyStage(value.lane, "opening", value.email);
-        logLine(value.lane, "lane live · " + value.email + " · exit " + entry.exitIp);
+        logLine(value.lane, "lane live · " + value.email);
         for (Listener listener : listeners) listener.onPreviewChanged();
     }
 
@@ -550,34 +441,7 @@ public final class LaneManager implements LiteLane.Listener {
             }
         }
         for (Listener listener : listeners) listener.onLaneRemoved(lane);
-        if (lanes.isEmpty()) {
-            clearProxy(() -> pump());
-        } else {
-            pump();
-        }
-    }
-
-    private void clearProxy(Runnable done) {
-        ensureMain();
-        if (activeProxy == null && !proxyBusy) {
-            if (done != null) main.postDelayed(done, 300);
-            return;
-        }
-        proxyBusy = true;
-        try {
-            ProxyController.getInstance().clearProxyOverride(proxyExecutor,
-                    () -> main.postDelayed(() -> {
-                        activeProxy = null;
-                        proxyBusy = false;
-                        if (done != null) done.run();
-                        else pump();
-                    }, 500));
-        } catch (Throwable error) {
-            activeProxy = null;
-            proxyBusy = false;
-            if (done != null) main.postDelayed(done, 300);
-            else pump();
-        }
+        pump();
     }
 
     private void stopAllLanes() {
@@ -594,7 +458,6 @@ public final class LaneManager implements LiteLane.Listener {
             for (Listener listener : listeners) listener.onLaneRemoved(lane);
         }
         pending.clear();
-        clearProxy(null);
         for (Listener listener : listeners) listener.onPreviewChanged();
     }
 
