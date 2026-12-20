@@ -27,7 +27,7 @@
                 android:layout_height="wrap_content"
                 android:fontFamily="sans-serif-medium"
                 android:letterSpacing="0.18"
-                android:text="LITEFORGE"
+                android:text="FB INFINITY"
                 android:textColor="@color/ink"
                 android:textSize="22sp" />
 
@@ -36,10 +36,25 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:letterSpacing="0.08"
-                android:text="native signup engine"
+                android:text="lite forge · signup engine"
                 android:textColor="@color/muted"
                 android:textSize="10sp" />
         </LinearLayout>
+
+        <TextView
+            android:id="@+id/floatBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="10dp"
+            android:background="@drawable/btn_ghost"
+            android:letterSpacing="0.10"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp"
+            android:text="FLOAT"
+            android:textColor="@color/sand"
+            android:textSize="10sp" />
 
         <LinearLayout
             android:id="@+id/statusChip"
@@ -942,6 +957,188 @@
                         android:textSize="11sp" />
                 </LinearLayout>
 
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginTop="14dp"
+                    android:layout_marginBottom="14dp"
+                    android:background="@color/line" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:letterSpacing="0.14"
+                    android:text="PROXY POOL"
+                    android:textColor="@color/muted"
+                    android:textSize="9sp" />
+
+                <TextView
+                    android:id="@+id/proxyStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:fontFamily="monospace"
+                    android:text="pool 0 · used 0"
+                    android:textColor="@color/sand"
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:lineSpacingExtra="3dp"
+                    android:text="Lanes run one at a time, each on its own scraped exit that passed a Facebook TLS check. No verified exit = lane waits. No direct fallback."
+                    android:textColor="@color/faint"
+                    android:textSize="10sp" />
+
+                <EditText
+                    android:id="@+id/proxyInput"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/inset"
+                    android:fontFamily="monospace"
+                    android:gravity="top|start"
+                    android:hint="host:port per line · manual exits"
+                    android:inputType="textMultiLine|textNoSuggestions"
+                    android:minLines="2"
+                    android:padding="10dp"
+                    android:textColor="@color/ink"
+                    android:textColorHint="@color/faint"
+                    android:textSize="11sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/proxyAddBtn"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/btn_ghost"
+                        android:gravity="center"
+                        android:letterSpacing="0.08"
+                        android:text="ADD + CHECK"
+                        android:textColor="@color/sand"
+                        android:textSize="10sp" />
+
+                    <TextView
+                        android:id="@+id/proxyRefreshBtn"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/btn_ghost"
+                        android:gravity="center"
+                        android:letterSpacing="0.08"
+                        android:text="REFRESH POOL"
+                        android:textColor="@color/moss"
+                        android:textSize="10sp" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginTop="18dp"
+                    android:layout_marginBottom="14dp"
+                    android:background="@color/line" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:letterSpacing="0.14"
+                    android:text="TELEGRAM"
+                    android:textColor="@color/muted"
+                    android:textSize="9sp" />
+
+                <EditText
+                    android:id="@+id/tgToken"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/inset"
+                    android:fontFamily="monospace"
+                    android:hint="bot token"
+                    android:inputType="textVisiblePassword|textNoSuggestions"
+                    android:maxLines="1"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:textColor="@color/ink"
+                    android:textColorHint="@color/faint"
+                    android:textSize="10sp" />
+
+                <EditText
+                    android:id="@+id/tgChat"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/inset"
+                    android:fontFamily="monospace"
+                    android:hint="chat id"
+                    android:inputType="text|textNoSuggestions"
+                    android:maxLines="1"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:textColor="@color/ink"
+                    android:textColorHint="@color/faint"
+                    android:textSize="10sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/tgFindBtn"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/btn_ghost"
+                        android:gravity="center"
+                        android:letterSpacing="0.08"
+                        android:text="FIND CHAT"
+                        android:textColor="@color/sand"
+                        android:textSize="10sp" />
+
+                    <TextView
+                        android:id="@+id/tgSendBtn"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/btn_ghost"
+                        android:gravity="center"
+                        android:letterSpacing="0.08"
+                        android:text="SEND XLSX"
+                        android:textColor="@color/ember"
+                        android:textSize="10sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:lineSpacingExtra="3dp"
+                    android:text="Sends Accounts.xlsx to the bot and deletes the local workbook only after Telegram returns ok. Message the bot once before FIND CHAT."
+                    android:textColor="@color/faint"
+                    android:textSize="10sp" />
+
+                <TextView
+                    android:id="@+id/batteryBtn"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginTop="14dp"
+                    android:background="@drawable/btn_ghost"
+                    android:gravity="center"
+                    android:letterSpacing="0.10"
+                    android:text="DISABLE BATTERY OPTIMIZATION"
+                    android:textColor="@color/muted"
+                    android:textSize="10sp" />
+
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
@@ -992,7 +1189,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:letterSpacing="0.12"
-                    android:text="LITEFORGE 1.0.0"
+                    android:text="FB INFINITY 1.1.0"
                     android:textColor="@color/ink"
                     android:textSize="12sp" />
 
@@ -1000,7 +1197,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="native C++ engine · JNI bridge · lite lanes"
+                    android:text="lite forge · native C++ engine · JNI bridge"
                     android:textColor="@color/faint"
                     android:textSize="10sp" />
 

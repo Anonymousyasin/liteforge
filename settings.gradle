@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "LiteForge"
+rootProject.name = "FBInfinity"
 include ':app'

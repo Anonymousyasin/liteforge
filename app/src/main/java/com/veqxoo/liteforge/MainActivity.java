@@ -17,12 +17,12 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.webkit.CookieManager;
 import android.webkit.WebView;
 import android.widget.Button;
 import android.widget.EditText;
@@ -32,29 +32,25 @@ import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.ViewFlipper;
 
-import androidx.webkit.Profile;
-import androidx.webkit.ProfileStore;
-import androidx.webkit.WebViewFeature;
-
 import org.json.JSONObject;
 
+import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.LinkedHashMap;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Queue;
 
-public final class MainActivity extends Activity implements LiteLane.Listener {
+public final class MainActivity extends Activity implements LaneManager.Listener {
 
     public static volatile MainActivity INSTANCE;
 
     private static final String PREFS = "liteforge";
     private static final int MAX_LOG_LINES = 600;
     private static final long CHECK_INTERVAL_MS = 5L * 60L * 1000L;
+    private static final int REQ_NOTIFY = 772;
 
     private EditText workersInput;
     private EditText targetInput;
@@ -81,29 +77,37 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
     private android.widget.ScrollView logScroll;
     private TextView profileStatus;
     private TextView exportBtn;
+    private TextView floatBtn;
+    private TextView proxyStatus;
+    private EditText proxyInput;
+    private TextView proxyAddBtn;
+    private TextView proxyRefreshBtn;
+    private EditText tgToken;
+    private EditText tgChat;
+    private TextView tgFindBtn;
+    private TextView tgSendBtn;
+    private TextView batteryBtn;
     private ViewFlipper flipper;
     private Button startBtn;
     private Button stopBtn;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Map<Integer, LiteLane> lanes = new LinkedHashMap<>();
-    private final Map<Integer, String> laneEmails = new LinkedHashMap<>();
-    private final Map<Integer, String> profileNames = new LinkedHashMap<>();
     private final Map<Integer, LaneRow> laneRows = new LinkedHashMap<>();
-    private final List<JSONObject> accounts = new ArrayList<>();
-    private final Queue<PendingLane> pendingLanes = new LinkedList<>();
+    private final Map<Integer, String> laneEmails = new LinkedHashMap<>();
 
+    private LaneManager manager;
     private SharedPreferences prefs;
-    private boolean running;
     private boolean multiProfile;
-    private long runStarted;
-    private long runElapsed;
     private int selectedLane;
+    private boolean resumed;
 
     private final Runnable statsTick = new Runnable() {
         @Override
         public void run() {
             refreshStats();
+            if (proxyStatus != null && manager != null) {
+                proxyStatus.setText(manager.proxyStatus());
+            }
             handler.postDelayed(this, 650);
         }
     };
@@ -125,9 +129,12 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setContentView(R.layout.activity_main);
 
+        manager = LaneManager.get();
+        manager.init(getApplicationContext());
+        manager.addListener(this);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         bindViews();
-        multiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE);
+        multiProfile = manager.multiProfile();
 
         profileStatus.setText(multiProfile ? "isolated · per lane" : "shared · lanes queue");
         profileStatus.setTextColor(Color.parseColor(multiProfile ? "#8FA97A" : "#C9A36A"));
@@ -135,16 +142,29 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         workersInput.setText(String.valueOf(prefs.getInt("workers", 1)));
         targetInput.setText(String.valueOf(prefs.getInt("target", 10)));
         otpInput.setText(String.valueOf(prefs.getInt("otp", 240)));
-        ensureStorageAccess();
+        checkPathInput.setText(prefs.getString("checkPath", AccountSheet.file().getAbsolutePath()));
+        tgToken.setText(prefs.getString("tgToken", ""));
+        tgChat.setText(prefs.getString("tgChat", ""));
 
         startBtn.setOnClickListener(v -> startRun());
-        stopBtn.setOnClickListener(v -> stopRun());
+        stopBtn.setOnClickListener(v -> manager.stopRun());
         exportBtn.setOnClickListener(v -> exportAccounts());
         findViewById(R.id.checkBtn).setOnClickListener(v -> runChecker(false));
         findViewById(R.id.formatBtn).setOnClickListener(v -> openFormatter());
-        checkPathInput.setText(prefs.getString("checkPath", AccountSheet.file().getAbsolutePath()));
-        findViewById(R.id.clearLogBtn).setOnClickListener(v -> logText.setText(""));
+        findViewById(R.id.clearLogBtn).setOnClickListener(v -> {
+            logText.setText("");
+            manager.clearLog();
+        });
         findViewById(R.id.wipeBtn).setOnClickListener(v -> confirmWipe());
+        floatBtn.setOnClickListener(v -> openFloating());
+        proxyAddBtn.setOnClickListener(v -> addManualProxies());
+        proxyRefreshBtn.setOnClickListener(v -> {
+            manager.refreshProxies();
+            toast("proxy pool refresh started");
+        });
+        tgFindBtn.setOnClickListener(v -> findTelegramChat());
+        tgSendBtn.setOnClickListener(v -> confirmTelegramSend());
+        batteryBtn.setOnClickListener(v -> disableBatteryLimits());
 
         bindTab(R.id.tabLanes, 0);
         bindTab(R.id.tabAccounts, 1);
@@ -152,8 +172,15 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         bindTab(R.id.tabSettings, 3);
 
         selectTab(0);
-        updateStatus(false);
-        updateEmptyState();
+        logText.setText(manager.logText());
+        rebuildLaneRows();
+        rebuildAccounts();
+        updateStatus(manager.running());
+        proxyStatus.setText(manager.proxyStatus());
+        attachPreview();
+
+        ensureStorageAccess();
+        requestNotificationPermission();
         handler.post(statsTick);
         handler.postDelayed(checkTick, CHECK_INTERVAL_MS);
     }
@@ -184,6 +211,16 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         logScroll = findViewById(R.id.logScroll);
         profileStatus = findViewById(R.id.profileStatus);
         exportBtn = findViewById(R.id.exportBtn);
+        floatBtn = findViewById(R.id.floatBtn);
+        proxyStatus = findViewById(R.id.proxyStatus);
+        proxyInput = findViewById(R.id.proxyInput);
+        proxyAddBtn = findViewById(R.id.proxyAddBtn);
+        proxyRefreshBtn = findViewById(R.id.proxyRefreshBtn);
+        tgToken = findViewById(R.id.tgToken);
+        tgChat = findViewById(R.id.tgChat);
+        tgFindBtn = findViewById(R.id.tgFindBtn);
+        tgSendBtn = findViewById(R.id.tgSendBtn);
+        batteryBtn = findViewById(R.id.batteryBtn);
         flipper = findViewById(R.id.flipper);
         startBtn = findViewById(R.id.startBtn);
         stopBtn = findViewById(R.id.stopBtn);
@@ -205,72 +242,37 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
     }
 
     private void startRun() {
-        if (running) return;
+        if (manager.running()) return;
         int workers = clamp(parseInt(workersInput, 1), 1, 16);
         int target = clamp(parseInt(targetInput, 10), 1, 9999999);
         int otp = clamp(parseInt(otpInput, 240), 30, 900);
         String fixedPassword = passwordInput.getText().toString().trim();
 
-        workersInput.setText(String.valueOf(workers));
-        targetInput.setText(String.valueOf(target));
+        workersInput.setText(String.valueOf(workers));        targetInput.setText(String.valueOf(target));
         otpInput.setText(String.valueOf(otp));
-        prefs.edit().putInt("workers", workers).putInt("target", target).putInt("otp", otp).apply();
+        prefs.edit().putInt("workers", workers).putInt("target", target)
+                .putInt("otp", otp).apply();
 
-        stopAllLanes();
-        clearRunUi();
-
-        int result = NativeEngine.start(workers, target, otp, fixedPassword);
-        if (result != 0) {
+        clearLaneUi();
+        manager.startRun(workers, target, otp, fixedPassword);
+        if (!manager.running()) {
             toast("engine busy · stop the old run first");
+            updateStatus(false);
             return;
         }
-
-        running = true;
-        runStarted = System.currentTimeMillis();
-        runElapsed = 0;
         statTime.setText("0:00");
         updateStatus(true);
-        appendLog(0, "run started · " + workers + " lane" + (workers == 1 ? "" : "s")
-                + " · target " + target + " · otp " + otp + "s"
-                + " · password " + (fixedPassword.isEmpty() ? "random" : "custom"));
-        if (!multiProfile && workers > 1) {
-            toast("shared WebView profile · lanes run one at a time");
+        if (workers > 1) {
+            toast("proxy isolation · lanes run one verified exit at a time");
         }
         selectTab(0);
     }
 
-    private void stopRun() {
-        finishClock();
-        running = false;
-        NativeEngine.stop();
-        stopAllLanes();
-        updateStatus(false);
-        appendLog(0, "run stopped · " + elapsedText(runElapsed));
-    }
-
-    private void finishClock() {
-        if (runStarted > 0) runElapsed = System.currentTimeMillis() - runStarted;
-    }
-
-    private String elapsedText(long ms) {
-        long total = Math.max(0, ms) / 1000L;
-        long hours = total / 3600;
-        long minutes = (total % 3600) / 60;
-        long seconds = total % 60;
-        if (hours > 0) return String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds);
-        return String.format(Locale.US, "%d:%02d", minutes, seconds);
-    }
-
-    private void clearRunUi() {
+    private void clearLaneUi() {
+        detachPreview();
         for (LaneRow row : laneRows.values()) laneList.removeView(row.wrap);
         laneRows.clear();
         laneEmails.clear();
-        profileNames.clear();
-        accounts.clear();
-        accountList.removeAllViews();
-        accountCount.setText("0");
-        accountEmpty.setVisibility(View.VISIBLE);
-        pendingLanes.clear();
         laneEmpty.setVisibility(View.VISIBLE);
         liveLaneLabel.setText("");
         statMade.setText("0");
@@ -278,8 +280,6 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         statFailed.setText("0");
         statRate.setText("—");
         statTime.setText("0:00");
-        runStarted = 0;
-        runElapsed = 0;
     }
 
     private void updateStatus(boolean active) {
@@ -300,175 +300,84 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
             int failed = stats.optInt("failed");
             int active = stats.optInt("active");
             int nativeRunning = stats.optInt("running");
+            boolean running = manager.running();
 
             statMade.setText(String.valueOf(created));
             statLive.setText(String.valueOf(active));
             statFailed.setText(String.valueOf(failed));
 
-            long seconds = Math.max(1, (System.currentTimeMillis() - runStarted) / 1000L);
+            long started = manager.runStarted();
+            long seconds = Math.max(1, (System.currentTimeMillis() - started) / 1000L);
             if (running && seconds > 4) {
                 double rate = created * 60.0 / seconds;
                 statRate.setText(String.format(Locale.US, "%.1f/m", rate));
             } else if (!running) {
                 statRate.setText("—");
             }
-            if (runStarted > 0) {
-                long elapsed = running ? System.currentTimeMillis() - runStarted
-                        : Math.max(0, runElapsed);
+            if (started > 0) {
+                long elapsed = running ? System.currentTimeMillis() - started
+                        : Math.max(0, manager.runElapsed());
                 statTime.setText(elapsedText(elapsed));
             }
 
             if (running && nativeRunning == 0 && active == 0) {
-                finishClock();
-                running = false;
-                updateStatus(false);
-                appendLog(0, "engine finished · " + created + " made · " + failed
-                        + " failed · " + elapsedText(runElapsed));
-                stopAllLanes();
+                manager.engineFinished();
             }
-        } catch (Throwable ignored) {}
-    }
-
-    public void spawnLane(int lane, String first, String last, String email,
-                          String password, String day, String month, String year, String gender) {
-        laneEmails.put(lane, email);
-        updateLaneStage(lane, "queued", email);
-
-        if (!multiProfile && !lanes.isEmpty()) {
-            pendingLanes.add(new PendingLane(lane, first, last, email, password,
-                    day, month, year, gender));
-            appendLog(lane, "queued · waiting for a free shared profile");
-            return;
+        } catch (Throwable ignored) {
         }
-        createLane(lane, first, last, email, password, day, month, year, gender);
     }
 
-    private void createLane(int lane, String first, String last, String email,
-                            String password, String day, String month, String year, String gender) {
-        if (lanes.containsKey(lane)) return;
-
-        Profile profile = null;
-        String profileName = null;
-
-        if (multiProfile) {
-            profileName = "lf_" + lane + "_" + (System.currentTimeMillis() % 1000000L);
-            try {
-                ProfileStore store = ProfileStore.getInstance();
-                store.getOrCreateProfile(profileName);
-                profile = store.getProfile(profileName);
-            } catch (Throwable error) {
-                profileName = null;
-                profile = null;
-                appendLog(lane, "profile create failed · " + error.getClass().getSimpleName());
-            }
+    @Override
+    public void onRunningChanged(boolean running) {
+        updateStatus(running);
+        if (running) {
+            clearLaneUi();
         } else {
-            CookieManager.getInstance().removeAllCookies(null);
-            CookieManager.getInstance().flush();
-        }
-
-        LiteLane liteLane = new LiteLane(this, lane, first, last, email, password,
-                day, month, year, gender, profile, profileName, this);
-        lanes.put(lane, liteLane);
-        if (profileName != null) profileNames.put(lane, profileName);
-
-        try {
-            liteLane.start();
-            WebView view = liteLane.getView();
-            if (view != null) {
-                laneHost.addView(view, new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT));
-            }
-        } catch (Throwable error) {
-            appendLog(lane, "lane create failed · " + error.getClass().getSimpleName());
-            try {
-                NativeEngine.laneEvent(lane, LiteLane.EV_FAILED, "lane create failed");
-            } catch (Throwable ignored) {}
-            removeLane(lane);
-            return;
-        }
-        lanePlaceholder.setVisibility(View.GONE);
-        selectLane(lane);
-        updateEmptyState();
-    }
-
-    private void selectLane(int lane) {
-        selectedLane = lane;
-        for (Map.Entry<Integer, LiteLane> entry : lanes.entrySet()) {
-            WebView view = entry.getValue().getView();
-            if (view != null) {
-                view.setVisibility(entry.getKey() == lane ? View.VISIBLE : View.INVISIBLE);
-            }
-        }
-        String email = laneEmails.get(lane);
-        liveLaneLabel.setText("lane " + String.format(Locale.US, "%02d", lane)
-                + (email == null ? "" : " · " + email));
-    }
-
-    public void stopLane(int lane) {
-        removeLane(lane);
-    }
-
-    private void removeLane(int lane) {
-        LiteLane liteLane = lanes.remove(lane);
-        if (liteLane != null) {
-            WebView view = liteLane.getView();
-            if (view != null) {
-                laneHost.removeView(view);
-            }
-            liteLane.destroy();
-        }
-        String profileName = profileNames.remove(lane);
-        if (profileName != null) {
-            try {
-                ProfileStore.getInstance().deleteProfile(profileName);
-            } catch (Throwable ignored) {}
-        }
-        if (lanes.isEmpty()) {
-            lanePlaceholder.setVisibility(View.VISIBLE);
-            liveLaneLabel.setText("");
-            selectNextPending();
-        } else if (!lanes.containsKey(selectedLane)) {
-            selectLane(lanes.keySet().iterator().next());
-        }
-        updateEmptyState();
-    }
-
-    private void selectNextPending() {
-        if (!multiProfile && lanes.isEmpty() && !pendingLanes.isEmpty() && running) {
-            PendingLane next = pendingLanes.poll();
-            if (next != null) {
-                createLane(next.lane, next.first, next.last, next.email, next.password,
-                        next.day, next.month, next.year, next.gender);
-            }
+            attachPreview();
+            autoCheck();
         }
     }
 
     @Override
-    public void onLaneFinished(int lane) {
-        removeLane(lane);
+    public void onLaneStage(int lane, String stage, String email) {
+        updateLaneRow(lane, stage, email);
+        if (lane == selectedLane) updateLiveLabel();
     }
 
     @Override
-    public void onLaneCrashed(int lane) {
-        appendLog(lane, "lane crashed · engine will retry");
-        try {
-            NativeEngine.laneEvent(lane, LiteLane.EV_FAILED, "renderer crashed");
-        } catch (Throwable ignored) {}
-        removeLane(lane);
+    public void onLaneRemoved(int lane) {
+        attachPreview();
+        updateLiveLabel();
     }
 
-    public void enterCode(int lane, String code) {
-        LiteLane liteLane = lanes.get(lane);
-        if (liteLane != null) liteLane.enterCode(code);
+    @Override
+    public void onLog(int lane, String line) {
+        appendLogLine(line);
     }
 
-    public void saveLane(int lane) {
-        LiteLane liteLane = lanes.get(lane);
-        if (liteLane != null) liteLane.forceSave();
+    @Override
+    public void onAccount(JSONObject account) {
+        accountEmpty.setVisibility(View.GONE);
+        accountCount.setText(String.valueOf(manager.accountsSnapshot().size()));
+        accountList.addView(buildAccountRow(account), 0);
     }
 
-    public void updateLaneStage(int lane, String stage, String email) {
+    @Override
+    public void onAccountsChanged() {
+        rebuildAccounts();
+    }
+
+    @Override
+    public void onPreviewChanged() {
+        attachPreview();
+    }
+
+    @Override
+    public void onProxyStatus(String status) {
+        if (proxyStatus != null) proxyStatus.setText(status);
+    }
+
+    private void updateLaneRow(int lane, String stage, String email) {
         if (email != null) laneEmails.put(lane, email);
         LaneRow row = laneRows.get(lane);
         if (row == null) {
@@ -477,12 +386,36 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
             laneList.addView(row.wrap);
         }
         String emailValue = laneEmails.get(lane);
-        if (emailValue != null) row.email.setText(emailValue);
-        row.stage.setText(stage);
-        row.stage.setTextColor(Color.parseColor(stageColor(stage)));
-        row.state.setText(stateLabel(stage));
-        row.state.setTextColor(Color.parseColor(stageColor(stage)));
-        updateEmptyState();
+        String ip = manager.laneIp(lane);
+        String sub = emailValue == null ? "" : emailValue;
+        if (ip != null && !ip.isEmpty()) sub = (sub.isEmpty() ? "" : sub + " · ") + "ip " + ip;
+        row.email.setText(sub);
+        String safeStage = stage == null ? "queued" : stage;
+        row.stage.setText(safeStage);
+        row.stage.setTextColor(Color.parseColor(stageColor(safeStage)));
+        row.state.setText(stateLabel(safeStage));
+        row.state.setTextColor(Color.parseColor(stageColor(safeStage)));
+        laneEmpty.setVisibility(View.GONE);
+    }
+
+    private void rebuildLaneRows() {
+        for (LaneRow row : laneRows.values()) laneList.removeView(row.wrap);
+        laneRows.clear();
+        laneEmails.clear();
+        for (LaneManager.LaneInfo info : manager.laneInfos()) {
+            updateLaneRow(info.lane, info.stage, info.email);
+        }
+        if (laneRows.isEmpty()) laneEmpty.setVisibility(View.VISIBLE);
+    }
+
+    private void rebuildAccounts() {
+        accountList.removeAllViews();
+        List<JSONObject> snapshot = manager.accountsSnapshot();
+        for (int i = snapshot.size() - 1; i >= 0; i--) {
+            accountList.addView(buildAccountRow(snapshot.get(i)));
+        }
+        accountCount.setText(String.valueOf(snapshot.size()));
+        accountEmpty.setVisibility(snapshot.isEmpty() ? View.VISIBLE : View.GONE);
     }
 
     private LaneRow buildLaneRow(int lane) {
@@ -545,7 +478,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         if (value.contains("fail") || value.contains("reject")) return "#C05B4A";
         if (value.contains("confirm") || value.contains("code")) return "#E06A3F";
         if (value.contains("landed") || value.contains("confirmed")) return "#8FA97A";
-        if (value.contains("queued")) return "#6E6459";
+        if (value.contains("queued") || value.contains("waiting") || value.contains("ip check")) return "#6E6459";
         return "#C9A36A";
     }
 
@@ -554,27 +487,73 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         if (value.contains("fail") || value.contains("reject")) return "FAIL";
         if (value.contains("landed") || value.contains("confirmed")) return "DONE";
         if (value.contains("confirm") || value.contains("code")) return "OTP";
-        if (value.contains("queued")) return "WAIT";
+        if (value.contains("queued") || value.contains("waiting") || value.contains("ip check")) return "WAIT";
         return "LIVE";
     }
 
-    private void updateEmptyState() {
-        boolean empty = lanes.isEmpty() && laneRows.isEmpty() && pendingLanes.isEmpty();
-        laneEmpty.setVisibility(empty ? View.VISIBLE : View.GONE);
-        if (lanes.isEmpty() && pendingLanes.isEmpty()) {
-            lanePlaceholder.setVisibility(View.VISIBLE);
+    private void selectLane(int lane) {
+        selectedLane = lane;
+        attachPreview();
+        updateLiveLabel();
+    }
+
+    private void updateLiveLabel() {
+        if (liveLaneLabel == null) return;
+        if (selectedLane <= 0 || !manager.hasLane(selectedLane)) {
+            liveLaneLabel.setText("");
+            return;
         }
+        String email = laneEmails.get(selectedLane);
+        String ip = manager.laneIp(selectedLane);
+        String text = "lane " + String.format(Locale.US, "%02d", selectedLane);
+        if (email != null) text += " · " + email;
+        if (ip != null) text += " · ip " + ip;
+        liveLaneLabel.setText(text);
     }
 
-    public void appendEngineLog(int lane, String message) {
-        appendLog(lane, message);
+    private void attachPreview() {
+        if (laneHost == null || !resumed) return;
+        for (int i = laneHost.getChildCount() - 1; i >= 0; i--) {
+            View child = laneHost.getChildAt(i);
+            if (child != lanePlaceholder) laneHost.removeView(child);
+        }
+        WebView view = selectedLane > 0 ? manager.laneView(selectedLane) : null;
+        if (view == null) {
+            for (LaneManager.LaneInfo info : manager.laneInfos()) {
+                WebView candidate = manager.laneView(info.lane);
+                if (candidate != null) {
+                    selectedLane = info.lane;
+                    view = candidate;
+                    break;
+                }
+            }
+        }
+        if (view == null) {
+            lanePlaceholder.setVisibility(View.VISIBLE);
+            updateLiveLabel();
+            return;
+        }
+        lanePlaceholder.setVisibility(View.GONE);
+        if (view.getParent() instanceof ViewGroup) {
+            ((ViewGroup) view.getParent()).removeView(view);
+        }
+        laneHost.addView(view, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        updateLiveLabel();
     }
 
-    private void appendLog(int lane, String message) {
-        String time = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
-        String tag = lane > 0 ? String.format(Locale.US, "%02d", lane) : "sys";
-        String line = time + "  " + tag + "  " + message + "\n";
-        String current = logText.getText().toString() + line;
+    private void detachPreview() {
+        if (laneHost == null) return;
+        for (int i = laneHost.getChildCount() - 1; i >= 0; i--) {
+            View child = laneHost.getChildAt(i);
+            if (child != lanePlaceholder) laneHost.removeView(child);
+        }
+        lanePlaceholder.setVisibility(View.VISIBLE);
+    }
+
+    private void appendLogLine(String line) {
+        String current = logText.getText().toString() + line + "\n";
         String[] lines = current.split("\n");
         if (lines.length > MAX_LOG_LINES) {
             StringBuilder trimmed = new StringBuilder();
@@ -587,26 +566,10 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
     }
 
-    public void addAccount(String json) {
-        try {
-            JSONObject account = new JSONObject(json);
-            accounts.add(account);
-            accountEmpty.setVisibility(View.GONE);
-            accountCount.setText(String.valueOf(accounts.size()));
-            accountList.addView(buildAccountRow(account), 0);
-
-            saveAccount(account);
-        } catch (Throwable error) {
-            appendLog(0, "account parse failed · " + error.getMessage());
-        }
-    }
-
-    private void saveAccount(JSONObject account) {
-        String uid = account.optString("uid", "");
-        if (uid.isEmpty()) return;
-        AccountSheet.appendAsync(uid, account.optString("password", ""),
-                account.optString("twofa", ""), account.optString("cookies", ""),
-                (ok, message) -> appendLog(0, "xlsx · uid " + uid + " · " + message));
+    private void appendLog(int lane, String message) {
+        String time = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+        String tag = lane > 0 ? String.format(Locale.US, "%02d", lane) : "sys";
+        appendLogLine(time + "  " + tag + "  " + message);
     }
 
     private void ensureStorageAccess() {
@@ -626,7 +589,16 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
                     != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 771);
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFY);
+        }
     }
 
     private View buildAccountRow(JSONObject account) {
@@ -640,9 +612,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setPadding(0, dp(11), 0, dp(11));
         wrap.setClickable(true);
-        wrap.setOnClickListener(v -> {
-            copyToClipboard(email + ":" + password, "account copied");
-        });
+        wrap.setOnClickListener(v -> copyToClipboard(email + ":" + password, "account copied"));
         wrap.setOnLongClickListener(v -> {
             copyToClipboard(cookie.isEmpty() ? email + ":" + password : cookie, "cookies copied");
             return true;
@@ -728,38 +698,32 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
             appendLog(0, "checker · " + result.message);
             for (String dead : result.deadUids) appendLog(0, "checker · dead " + dead);
             if (result.removed > 0) {
-                accounts.removeIf(account -> result.deadUids.contains(
-                        account.optString("uid", "").trim().split("\\|")[0].trim()));
-                accountList.removeAllViews();
-                for (int i = accounts.size() - 1; i >= 0; i--) {
-                    accountList.addView(buildAccountRow(accounts.get(i)));
-                }
-                accountCount.setText(String.valueOf(accounts.size()));
-                accountEmpty.setVisibility(accounts.isEmpty() ? View.VISIBLE : View.GONE);
+                manager.removeAccounts(new java.util.HashSet<>(result.deadUids));
             }
             if (!quiet) toast(result.message);
         });
     }
 
     private void exportAccounts() {
-        if (accounts.isEmpty()) {
+        List<JSONObject> snapshot = manager.accountsSnapshot();
+        if (snapshot.isEmpty()) {
             toast("no accounts yet");
             return;
         }
         StringBuilder out = new StringBuilder();
-        for (JSONObject account : accounts) {
+        for (JSONObject account : snapshot) {
             out.append(account.optString("email")).append(':')
                     .append(account.optString("password")).append(':')
                     .append(account.optString("uid")).append(':')
                     .append(account.optString("status")).append('\n');
         }
-        copyToClipboard(out.toString(), "copied " + accounts.size() + " accounts");
+        copyToClipboard(out.toString(), "copied " + snapshot.size() + " accounts");
     }
 
     private void confirmWipe() {
         new AlertDialog.Builder(this)
                 .setTitle("wipe lane profiles?")
-                .setMessage("Clears every isolated WebView cookie jar created by LiteForge.")
+                .setMessage("Clears every isolated WebView cookie jar created by FB Infinity.")
                 .setNegativeButton("cancel", null)
                 .setPositiveButton("wipe", (dialog, which) -> wipeProfiles())
                 .show();
@@ -768,34 +732,26 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
     private void wipeProfiles() {
         int removed = 0;
         try {
-            ProfileStore store = ProfileStore.getInstance();
+            androidx.webkit.ProfileStore store = androidx.webkit.ProfileStore.getInstance();
             for (String name : store.getAllProfileNames()) {
                 if (name != null && name.startsWith("lf_")) {
                     if (store.deleteProfile(name)) removed++;
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+        }
         try {
-            CookieManager.getInstance().removeAllCookies(null);
-            CookieManager.getInstance().flush();
-        } catch (Throwable ignored) {}
+            android.webkit.CookieManager.getInstance().removeAllCookies(null);
+            android.webkit.CookieManager.getInstance().flush();
+        } catch (Throwable ignored) {
+        }
         toast("wiped " + removed + " profiles");
     }
 
-    public void engineFinished() {
-        if (!running && lanes.isEmpty()) return;
-        finishClock();
-        running = false;
-        updateStatus(false);
-        appendLog(0, "engine finished · " + elapsedText(runElapsed));
-        stopAllLanes();
-        autoCheck();
-    }
-
     private void autoCheck() {
-        if (!AccountChecker.resolve(checkPath()).isFile()) return;
-        if (AccountChecker.busy()) return;
-        handler.postDelayed(() -> runChecker(true), 2500);
+        if (AccountChecker.resolve(checkPath()).isFile() && !AccountChecker.busy()) {
+            handler.postDelayed(() -> runChecker(true), 2500);
+        }
     }
 
     private void openFormatter() {
@@ -844,7 +800,7 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
             final int fBad = bad;
             List<String[]> fAdded = added;
             runOnUiThread(() -> {
-                for (String[] row : fAdded) addFormattedRow(row);
+                for (String[] row : fAdded) manager.addFormattedRow(row);
                 appendLog(0, "formatter · " + fOk + " appended"
                         + (fBad > 0 ? " · " + fBad + " skipped" : ""));
                 toast(fOk + " accounts formatted");
@@ -852,46 +808,118 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         }, "lf-format").start();
     }
 
-    private void addFormattedRow(String[] row) {
-        try {
-            JSONObject account = new JSONObject();
-            account.put("uid", row[0]);
-            account.put("password", row[1]);
-            account.put("twofa", row[2]);
-            account.put("cookies", row[3]);
-            account.put("status", "imported");
-            accounts.add(account);
-            accountList.addView(buildAccountRow(account), 0);
-            accountCount.setText(String.valueOf(accounts.size()));
-            accountEmpty.setVisibility(View.GONE);
-        } catch (Throwable ignored) {}
+    private void addManualProxies() {
+        String text = proxyInput.getText().toString().trim();
+        if (text.isEmpty()) {
+            toast("paste host:port lines first");
+            return;
+        }
+        manager.addManualProxies(text);
+        proxyInput.setText("");
+        toast("validating manual exits against facebook");
     }
 
-    private void stopAllLanes() {
-        pendingLanes.clear();
-        List<Integer> ids = new ArrayList<>(lanes.keySet());
-        for (Integer lane : ids) {
-            LiteLane liteLane = lanes.remove(lane);
-            if (liteLane != null) {
-                WebView view = liteLane.getView();
-                if (view != null) laneHost.removeView(view);
-                liteLane.destroy();
+    private void openFloating() {
+        if (!Settings.canDrawOverlays(this)) {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName())));
+                toast("allow display over other apps, then press FLOAT");
+            } catch (Throwable error) {
+                toast("overlay permission unavailable");
             }
-            String profileName = profileNames.remove(lane);
-            if (profileName != null) {
-                try {
-                    ProfileStore.getInstance().deleteProfile(profileName);
-                } catch (Throwable ignored) {}
+            return;
+        }
+        FloatingService.start(this);
+        toast("floating panel on · drag header, resize from corner");
+    }
+
+    private void disableBatteryLimits() {
+        if (Build.VERSION.SDK_INT < 23) return;
+        try {
+            PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
+            if (power != null && power.isIgnoringBatteryOptimizations(getPackageName())) {
+                toast("battery optimization already disabled");
+                return;
+            }
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (Throwable error) {
+            try {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Throwable ignored) {
+                toast("battery settings unavailable");
             }
         }
-        lanePlaceholder.setVisibility(View.VISIBLE);
-        liveLaneLabel.setText("");
-        updateEmptyState();
+    }
+
+    private void saveTelegramPrefs() {
+        prefs.edit()
+                .putString("tgToken", tgToken.getText().toString().trim())
+                .putString("tgChat", tgChat.getText().toString().trim())
+                .apply();
+    }
+
+    private void findTelegramChat() {
+        saveTelegramPrefs();
+        String token = tgToken.getText().toString().trim();
+        if (token.isEmpty()) {
+            toast("enter bot token first");
+            return;
+        }
+        appendLog(0, "telegram · looking up chat id");
+        TelegramUploader.resolveChat(token, (ok, message) -> {
+            if (ok) {
+                tgChat.setText(message);
+                prefs.edit().putString("tgChat", message).apply();
+                appendLog(0, "telegram · chat " + message + " resolved");
+                toast("chat id found");
+            } else {
+                appendLog(0, "telegram · " + message);
+                toast(message);
+            }
+        });
+    }
+
+    private void confirmTelegramSend() {
+        saveTelegramPrefs();
+        final String token = tgToken.getText().toString().trim();
+        final String chat = tgChat.getText().toString().trim();
+        final File file = AccountSheet.file();
+        if (token.isEmpty() || chat.isEmpty()) {
+            toast("bot token and chat id required");
+            return;
+        }
+        if (!file.isFile() || file.length() == 0) {
+            toast("no workbook at " + file.getAbsolutePath());
+            return;
+        }
+        if (manager.running()) {
+            toast("stop the run before sending the workbook");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("send Accounts.xlsx?")
+                .setMessage("Uploads " + file.getAbsolutePath()
+                        + " to your Telegram bot, then deletes the local file after Telegram confirms.")
+                .setNegativeButton("cancel", null)
+                .setPositiveButton("send + delete", (dialog, which) -> {
+                    appendLog(0, "telegram · uploading " + file.getName());
+                    TelegramUploader.sendDocument(token, chat, file, (ok, message) -> {
+                        appendLog(0, "telegram · " + message);
+                        toast(message);
+                        if (ok) {
+                            rebuildAccounts();
+                        }
+                    });
+                })
+                .show();
     }
 
     private void copyToClipboard(String text, String toast) {
-        ClipboardManager manager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        manager.setPrimaryClip(ClipData.newPlainText("liteforge", text));
+        ClipboardManager clip = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        clip.setPrimaryClip(ClipData.newPlainText("fbinfinity", text));
         toast(toast);
     }
 
@@ -916,11 +944,34 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
         return Math.round(getResources().getDisplayMetrics().density * value);
     }
 
+    private String elapsedText(long ms) {
+        long total = Math.max(0, ms) / 1000L;
+        long hours = total / 3600;
+        long minutes = (total % 3600) / 60;
+        long seconds = total % 60;
+        if (hours > 0) return String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds);
+        return String.format(Locale.US, "%d:%02d", minutes, seconds);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        attachPreview();
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        detachPreview();
+        super.onPause();
+    }
+
     @Override
     protected void onDestroy() {
         if (INSTANCE == this) INSTANCE = null;
-        NativeEngine.shutdown();
-        stopAllLanes();
+        if (manager != null) manager.removeListener(this);
+        detachPreview();
         handler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
@@ -936,31 +987,6 @@ public final class MainActivity extends Activity implements LiteLane.Listener {
             this.stage = stage;
             this.email = email;
             this.state = state;
-        }
-    }
-
-    private static final class PendingLane {
-        final int lane;
-        final String first;
-        final String last;
-        final String email;
-        final String password;
-        final String day;
-        final String month;
-        final String year;
-        final String gender;
-
-        PendingLane(int lane, String first, String last, String email, String password,
-                    String day, String month, String year, String gender) {
-            this.lane = lane;
-            this.first = first;
-            this.last = last;
-            this.email = email;
-            this.password = password;
-            this.day = day;
-            this.month = month;
-            this.year = year;
-            this.gender = gender;
         }
     }
 }

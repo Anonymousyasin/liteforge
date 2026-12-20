@@ -1,4 +1,4 @@
-name: Build LiteForge APK
+name: Build FB Infinity APK
 
 on:
   push:
@@ -40,19 +40,19 @@ jobs:
       - name: Collect APK
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/debug/app-debug.apk out/LiteForge-1.0.0.apk
+          cp app/build/outputs/apk/debug/app-debug.apk out/FBInfinity-1.1.0.apk
           ls -la out
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LiteForge-apk
-          path: out/LiteForge-1.0.0.apk
+          name: FBInfinity-apk
+          path: out/FBInfinity-1.1.0.apk
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: LiteForge latest
+          name: FB Infinity latest
           make_latest: true
-          files: out/LiteForge-1.0.0.apk
+          files: out/FBInfinity-1.1.0.apk

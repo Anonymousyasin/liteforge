@@ -1,5 +1,8 @@
 package com.veqxoo.liteforge;
 
+import android.os.Handler;
+import android.os.Looper;
+
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -12,6 +15,7 @@ public final class EngineBridge {
     private static final String UA =
             "Mozilla/5.0 (Linux; Android 13; SM-A536B) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private EngineBridge() {}
 
@@ -66,51 +70,35 @@ public final class EngineBridge {
     public static void spawnLane(int lane, String first, String last, String email,
                                  String password, String day, String month, String year,
                                  String gender) {
-        MainActivity activity = MainActivity.INSTANCE;
-        if (activity == null) return;
-        activity.runOnUiThread(() -> activity.spawnLane(
+        MAIN.post(() -> LaneManager.get().spawnLane(
                 lane, first, last, email, password, day, month, year, gender));
     }
 
     public static void stopLane(int lane) {
-        MainActivity activity = MainActivity.INSTANCE;
-        if (activity == null) return;
-        activity.runOnUiThread(() -> activity.stopLane(lane));
+        MAIN.post(() -> LaneManager.get().stopLane(lane));
     }
 
     public static void enterCode(int lane, String code) {
-        MainActivity activity = MainActivity.INSTANCE;
-        if (activity == null) return;
-        activity.runOnUiThread(() -> activity.enterCode(lane, code));
+        MAIN.post(() -> LaneManager.get().enterCode(lane, code));
     }
 
     public static void log(int lane, String message) {
-        MainActivity activity = MainActivity.INSTANCE;
-        if (activity == null) return;
-        activity.runOnUiThread(() -> activity.appendEngineLog(lane, message));
+        MAIN.post(() -> LaneManager.get().log(lane, message));
     }
 
     public static void stage(int lane, String stage) {
-        MainActivity activity = MainActivity.INSTANCE;
-        if (activity == null) return;
-        activity.runOnUiThread(() -> activity.updateLaneStage(lane, stage, null));
+        MAIN.post(() -> LaneManager.get().stage(lane, stage));
     }
 
     public static void account(String json) {
-        MainActivity activity = MainActivity.INSTANCE;
-        if (activity == null) return;
-        activity.runOnUiThread(() -> activity.addAccount(json));
+        MAIN.post(() -> LaneManager.get().addAccount(json));
     }
 
     public static void finished() {
-        MainActivity activity = MainActivity.INSTANCE;
-        if (activity == null) return;
-        activity.runOnUiThread(activity::engineFinished);
+        MAIN.post(() -> LaneManager.get().engineFinished());
     }
 
     public static void saveLane(int lane) {
-        MainActivity activity = MainActivity.INSTANCE;
-        if (activity == null) return;
-        activity.runOnUiThread(() -> activity.saveLane(lane));
+        MAIN.post(() -> LaneManager.get().saveLane(lane));
     }
 }

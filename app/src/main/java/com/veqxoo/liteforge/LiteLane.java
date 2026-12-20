@@ -1,6 +1,7 @@
 package com.veqxoo.liteforge;
 
 import android.annotation.SuppressLint;
+import android.content.Context;
 import android.graphics.Color;
 import android.os.Handler;
 import android.os.Looper;
@@ -27,6 +28,8 @@ public final class LiteLane {
         void onLaneFinished(int lane);
 
         default void onLaneCrashed(int lane) {}
+
+        default void onLaneProxyFailure(int lane, String reason) {}
     }
 
     public static final int EV_FORM_READY = 1;
@@ -321,7 +324,7 @@ public final class LiteLane {
                     + "return 'ok';"
                     + "})(CODE)";
 
-    private final MainActivity activity;
+    private final Context context;
     private final int lane;
     private final String first;
     private final String last;
@@ -365,6 +368,7 @@ public final class LiteLane {
     private int resendCount;
     private long resendAt;
     private boolean confirmReported;
+    private boolean proxyFailReported;
     private volatile String pendingCode;
     private String activeCode = "";
     private int codeAttempts;
@@ -373,11 +377,11 @@ public final class LiteLane {
     private String uid = "";
     private String cookieHeader = "";
 
-    public LiteLane(MainActivity activity, int lane, String first, String last,
+    public LiteLane(Context context, int lane, String first, String last,
                     String email, String password, String day, String month,
                     String year, String gender, Profile profile, String profileName,
                     Listener listener) {
-        this.activity = activity;
+        this.context = context;
         this.lane = lane;
         this.first = first;
         this.last = last;
@@ -397,7 +401,7 @@ public final class LiteLane {
     }
 
     public void start() {
-        web = new WebView(activity);
+        web = new WebView(context);
         web.setBackgroundColor(Color.parseColor("#14110F"));
 
         WebSettings settings = web.getSettings();
@@ -445,7 +449,25 @@ public final class LiteLane {
             public void onReceivedError(WebView view, WebResourceRequest request,
                                         android.webkit.WebResourceError error) {
                 if (request != null && request.isForMainFrame()) {
-                    log("page error · " + error.getErrorCode());
+                    int code = error.getErrorCode();
+                    log("page error · " + code);
+                    if (state == S_LOADING && !formReported
+                            && (code == ERROR_PROXY_AUTHENTICATION || code == ERROR_CONNECT
+                            || code == ERROR_TIMEOUT)) {
+                        proxyFailure("tunnel error " + code);
+                    }
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request,
+                                            android.webkit.WebResourceResponse errorResponse) {
+                if (request != null && request.isForMainFrame() && state == S_LOADING
+                        && !formReported && errorResponse != null) {
+                    int code = errorResponse.getStatusCode();
+                    if (code == 400 || code == 403 || code == 407 || code == 429 || code >= 500) {
+                        proxyFailure("http " + code);
+                    }
                 }
             }
         });
@@ -1196,6 +1218,16 @@ public final class LiteLane {
         NativeEngine.laneEvent(lane, type, uidValue + "|" + cookieHeader);
         state = S_DONE;
         if (listener != null) listener.onLaneFinished(lane);
+    }
+
+    private void proxyFailure(String reason) {
+        if (destroyed || state == S_DONE || proxyFailReported) return;
+        proxyFailReported = true;
+        state = S_DONE;
+        handler.removeCallbacksAndMessages(null);
+        stage("proxy failed");
+        log("proxy exit failed · " + reason);
+        if (listener != null) listener.onLaneProxyFailure(lane, reason);
     }
 
     private void fail(String reason) {

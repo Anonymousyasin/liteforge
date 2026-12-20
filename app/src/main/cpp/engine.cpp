@@ -21,7 +21,7 @@
 #include <thread>
 #include <vector>
 
-#define TAG "LiteForge"
+#define TAG "FBInfinity"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 
 namespace {
