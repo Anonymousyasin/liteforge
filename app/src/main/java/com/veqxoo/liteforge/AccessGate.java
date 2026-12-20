@@ -204,13 +204,26 @@ public final class AccessGate {
         statusParams.topMargin = dp(10);
         card.addView(status, statusParams);
 
-        TextView dev = text("DEV · VANTA", 8, "#6E6459", Typeface.NORMAL);
+        LinearLayout footer = new LinearLayout(activity);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams footerParams = matchWrap();
+        footerParams.topMargin = dp(16);
+        card.addView(footer, footerParams);
+
+        TextView admin = text("ADMIN", 8, "#6E6459", true);
+        admin.setLetterSpacing(0.18f);
+        admin.setPadding(dp(2), dp(6), dp(2), dp(6));
+        admin.setOnClickListener(v -> activity.startActivity(
+                new android.content.Intent(activity, AdminKeysActivity.class)));
+        footer.addView(admin);
+
+        View footerSpacer = new View(activity);
+        footer.addView(footerSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        TextView dev = text("DEV · VANTA", 8, "#6E6459", false);
         dev.setLetterSpacing(0.18f);
-        dev.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams devParams = wrapWrap();
-        devParams.gravity = Gravity.CENTER_HORIZONTAL;
-        devParams.topMargin = dp(16);
-        card.addView(dev, devParams);
+        footer.addView(dev);
 
         dialog.setContentView(root);
         Window window = dialog.getWindow();
