@@ -1005,6 +1005,43 @@
                     android:textColor="@color/muted"
                     android:textSize="10sp" />
 
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginTop="14dp"
+                    android:layout_marginBottom="14dp"
+                    android:background="@color/line" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:letterSpacing="0.14"
+                    android:text="ACCESS"
+                    android:textColor="@color/muted"
+                    android:textSize="9sp" />
+
+                <TextView
+                    android:id="@+id/accessStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:fontFamily="monospace"
+                    android:text="checking"
+                    android:textColor="@color/sand"
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/adminBtn"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/btn_ghost"
+                    android:gravity="center"
+                    android:letterSpacing="0.10"
+                    android:text="MANAGE ACCESS KEYS"
+                    android:textColor="@color/sand"
+                    android:textSize="10sp" />
+
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
@@ -1052,10 +1089,11 @@
                     android:background="@color/line" />
 
                 <TextView
+                    android:id="@+id/versionLabel"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:letterSpacing="0.12"
-                    android:text="FB INFINITY 1.1.0"
+                    android:text="FB INFINITY 1.2.0"
                     android:textColor="@color/ink"
                     android:textSize="12sp" />
 

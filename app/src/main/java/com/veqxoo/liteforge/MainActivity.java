@@ -78,6 +78,9 @@ public final class MainActivity extends Activity implements LaneManager.Listener
     private TextView profileStatus;
     private TextView exportBtn;
     private TextView floatBtn;
+    private TextView accessStatus;
+    private TextView adminBtn;
+    private TextView versionLabel;
     private TextView tgSendBtn;
     private TextView batteryBtn;
     private ViewFlipper flipper;
@@ -147,6 +150,11 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         floatBtn.setOnClickListener(v -> openFloating());
         tgSendBtn.setOnClickListener(v -> sendWorkbook());
         batteryBtn.setOnClickListener(v -> disableBatteryLimits());
+        adminBtn.setOnClickListener(v -> openAdmin());
+        versionLabel.setOnLongClickListener(v -> {
+            openAdmin();
+            return true;
+        });
 
         bindTab(R.id.tabLanes, 0);
         bindTab(R.id.tabAccounts, 1);
@@ -162,6 +170,7 @@ public final class MainActivity extends Activity implements LaneManager.Listener
 
         ensureStorageAccess();
         requestNotificationPermission();
+        handler.post(this::maybeGate);
         handler.post(statsTick);
         handler.postDelayed(checkTick, CHECK_INTERVAL_MS);
     }
@@ -193,6 +202,9 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         profileStatus = findViewById(R.id.profileStatus);
         exportBtn = findViewById(R.id.exportBtn);
         floatBtn = findViewById(R.id.floatBtn);
+        accessStatus = findViewById(R.id.accessStatus);
+        adminBtn = findViewById(R.id.adminBtn);
+        versionLabel = findViewById(R.id.versionLabel);
         tgSendBtn = findViewById(R.id.tgSendBtn);
         batteryBtn = findViewById(R.id.batteryBtn);
         flipper = findViewById(R.id.flipper);
@@ -769,8 +781,34 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         }, "lf-format").start();
     }
 
-    private void openFloating() {
-        if (!Settings.canDrawOverlays(this)) {
+    private void maybeGate() {
+        if (AccessKeys.unlocked(this)) {
+            updateAccessStatus();
+            return;
+        }
+        new AccessGate(this, granted -> {
+            updateAccessStatus();
+            if (!granted) finish();
+        }).show();
+    }
+
+    private void openAdmin() {
+        startActivity(new Intent(this, AdminKeysActivity.class));
+    }
+
+    private void updateAccessStatus() {
+        if (accessStatus == null) return;
+        if (!Supabase.configured()) {
+            accessStatus.setText("offline · backend not set");
+            accessStatus.setTextColor(Color.parseColor("#C9A36A"));
+            return;
+        }
+        boolean active = AccessKeys.unlocked(this);
+        accessStatus.setText(active ? AccessKeys.sessionLabel(this) : "locked · key required");
+        accessStatus.setTextColor(Color.parseColor(active ? "#8FA97A" : "#C05B4A"));
+    }
+
+    private void openFloating() {        if (!Settings.canDrawOverlays(this)) {
             try {
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                         Uri.parse("package:" + getPackageName())));
@@ -880,6 +918,7 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         super.onResume();
         resumed = true;
         attachPreview();
+        updateAccessStatus();
     }
 
     @Override
