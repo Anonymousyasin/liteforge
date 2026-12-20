@@ -852,29 +852,52 @@ public final class MainActivity extends Activity implements LaneManager.Listener
             toast("stop the run before sending the workbook");
             return;
         }
-        appendLog(0, "telegram · resolving bot chat");
+        String cached = prefs.getString("tgChatId", "");
+        if (!cached.isEmpty()) {
+            uploadWorkbook(file, cached);
+            return;
+        }
+        appendLog(0, "telegram · linking bot once");
         TelegramUploader.resolveChat(TelegramUploader.DEFAULT_TOKEN, (found, chat) -> {
-            if (!found) {
-                appendLog(0, "telegram · " + chat);
-                toast(chat);
-                return;
+            if (found) {
+                prefs.edit().putString("tgChatId", chat).apply();
+                uploadWorkbook(file, chat);
+            } else {
+                linkTelegram();
             }
-            new AlertDialog.Builder(this)
-                    .setTitle("send Accounts.xlsx?")
-                    .setMessage("Uploads " + file.getAbsolutePath()
-                            + " to @aviator_sgnal_bot, then deletes the local file after Telegram confirms.")
-                    .setNegativeButton("cancel", null)
-                    .setPositiveButton("send + delete", (dialog, which) -> {
-                        appendLog(0, "telegram · uploading " + file.getName());
-                        TelegramUploader.sendDocument(TelegramUploader.DEFAULT_TOKEN, chat, file,
-                                (ok, message) -> {
-                                    appendLog(0, "telegram · " + message);
-                                    toast(message);
-                                    if (ok) rebuildAccounts();
-                                });
-                    })
-                    .show();
         });
+    }
+
+    private void uploadWorkbook(File file, String chat) {
+        appendLog(0, "telegram · uploading " + file.getName());
+        TelegramUploader.sendDocument(TelegramUploader.DEFAULT_TOKEN, chat, file,
+                (ok, message) -> {
+                    appendLog(0, "telegram · " + message);
+                    toast(message);
+                    if (!ok && message != null
+                            && (message.contains("chat not found") || message.contains("blocked")
+                            || message.contains("Forbidden") || message.contains("deactivated"))) {
+                        prefs.edit().remove("tgChatId").apply();
+                    }
+                    if (ok) rebuildAccounts();
+                });
+    }
+
+    private void linkTelegram() {
+        new AlertDialog.Builder(this)
+                .setTitle("connect telegram")
+                .setMessage("Open @aviator_sgnal_bot and press START once. "
+                        + "After that this button sends directly.")
+                .setNegativeButton("cancel", null)
+                .setPositiveButton("open bot", (dialog, which) -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW,
+                                Uri.parse("https://t.me/aviator_sgnal_bot")));
+                    } catch (Throwable error) {
+                        toast("telegram not installed");
+                    }
+                })
+                .show();
     }
 
     private void copyToClipboard(String text, String toast) {

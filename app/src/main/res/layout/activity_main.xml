@@ -989,7 +989,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
                     android:lineSpacingExtra="3dp"
-                    android:text="Uploads Accounts.xlsx to @aviator_sgnal_bot and deletes the local workbook only after Telegram returns ok. Message the bot once first."
+                    android:text="Uploads Accounts.xlsx to @aviator_sgnal_bot and deletes the local workbook only after Telegram returns ok. First send links the bot once; after that it is direct."
                     android:textColor="@color/faint"
                     android:textSize="10sp" />
 
