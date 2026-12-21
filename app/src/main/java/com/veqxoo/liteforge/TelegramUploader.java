@@ -25,6 +25,9 @@ public final class TelegramUploader {
     public static final String DEFAULT_TOKEN =
             "9211095386:AAHcLeWt_VPeemlfoeDibJcg9H5R3tNeTt0";
 
+    // dj's private chat with @aviator_sgnal_bot; skips the getUpdates linking.
+    public static final String DEFAULT_CHAT_ID = "6204756326";
+
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final String UA = "LiteForge/1.1";
 

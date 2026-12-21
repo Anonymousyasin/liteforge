@@ -278,14 +278,30 @@ impl Engine {
                 ),
             );
 
-            let mailbox = {
-                let mut mailbox = None;
+            let mut mailbox: Option<Mailbox> = None;
+            let mut event: Option<LaneEvent> = None;
+            let mut mail_gave_up = false;
+            for spawn_try in 1..=3 {
+                if !self.running.load(Ordering::SeqCst) {
+                    break;
+                }
+                if spawn_try > 1 {
+                    if let Some(state) = self.lane_state(lane) {
+                        state.queue.lock().unwrap().clear();
+                    }
+                    self.host
+                        .log(lane, &format!("fresh webview · try {}", spawn_try));
+                }
+
+                // Fresh inbox per try: a rejected signup is usually the email
+                // domain, so reusing the same inbox repeats the rejection.
+                let mut created = None;
                 for mail_try in 0..5 {
                     if !self.running.load(Ordering::SeqCst) {
                         break;
                     }
-                    mailbox = create_mailbox(self.host.as_ref(), &self.running);
-                    if mailbox.is_some() {
+                    created = create_mailbox(self.host.as_ref(), &self.running);
+                    if created.is_some() {
                         break;
                     }
                     self.host.log(lane, "mailbox busy · retrying");
@@ -294,32 +310,20 @@ impl Engine {
                         &self.running,
                     );
                 }
-                mailbox
-            };
-            let Some(mut mailbox) = mailbox else {
-                self.fail_lane(lane, "mailbox create failed");
-                self.unregister_lane(lane);
-                continue;
-            };
-            self.host.log(
-                lane,
-                &format!("inbox {} · {} ready", mailbox.email, mailbox.provider.name()),
-            );
-
-            let mut event: Option<LaneEvent> = None;
-            for spawn_try in 1..=3 {
-                if !self.running.load(Ordering::SeqCst) {
+                let Some(fresh) = created else {
+                    self.fail_lane(lane, "mailbox create failed");
+                    mail_gave_up = true;
                     break;
-                }
+                };
+                self.host.log(
+                    lane,
+                    &format!("inbox {} · {} ready", fresh.email, fresh.provider.name()),
+                );
+                let email = fresh.email.clone();
+                mailbox = Some(fresh);
+
                 self.host.stage(lane, if spawn_try == 1 { "opening" } else { "reopening" });
-                if spawn_try > 1 {
-                    if let Some(state) = self.lane_state(lane) {
-                        state.queue.lock().unwrap().clear();
-                    }
-                    self.host
-                        .log(lane, &format!("fresh webview · try {}", spawn_try));
-                }
-                self.host.spawn_lane(lane, &identity, &mailbox.email);
+                self.host.spawn_lane(lane, &identity, &email);
                 event = self.wait_event(lane, &[EV_CONFIRM, EV_LANDED], 210_000);
                 if event.as_ref().map(|e| e.kind == EV_FAILED).unwrap_or(false) {
                     event = None;
@@ -329,11 +333,20 @@ impl Engine {
                     sleep_interruptible(500, &self.running);
                 }
             }
+            if mail_gave_up {
+                self.unregister_lane(lane);
+                continue;
+            }
             let Some(event) = event else {
                 if self.running.load(Ordering::SeqCst) {
                     self.fail_lane(lane, "lane timed out");
                 }
                 self.host.stop_lane(lane);
+                self.unregister_lane(lane);
+                continue;
+            };
+            let Some(mut mailbox) = mailbox else {
+                self.fail_lane(lane, "mailbox lost");
                 self.unregister_lane(lane);
                 continue;
             };
@@ -361,18 +374,23 @@ impl Engine {
                     self.host.log(lane, "no otp · saving session as unconfirmed");
                     self.host.save_lane(lane);
                     if let Some(saved) = self.wait_event(lane, &[EV_CONFIRMED, EV_UNCONFIRMED], 20_000) {
-                        let mut parts = saved.data.splitn(2, '|');
-                        let saved_uid = parts.next().unwrap_or("").to_string();
-                        let saved_cookies = parts.next().unwrap_or("").to_string();
-                        if !saved_uid.is_empty() {
-                            self.record_account(
-                                lane,
-                                &identity,
-                                &mailbox,
-                                &saved_uid,
-                                "unconfirmed",
-                                &saved_cookies,
-                            );
+                        if saved.kind != EV_CONFIRMED && saved.kind != EV_UNCONFIRMED {
+                            self.host
+                                .log(lane, &format!("save aborted · {}", saved.data));
+                        } else {
+                            let mut parts = saved.data.splitn(2, '|');
+                            let saved_uid = parts.next().unwrap_or("").to_string();
+                            let saved_cookies = parts.next().unwrap_or("").to_string();
+                            if !saved_uid.is_empty() {
+                                self.record_account(
+                                    lane,
+                                    &identity,
+                                    &mailbox,
+                                    &saved_uid,
+                                    "unconfirmed",
+                                    &saved_cookies,
+                                );
+                            }
                         }
                     }
                     self.host.stop_lane(lane);

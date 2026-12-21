@@ -1121,26 +1121,12 @@ void workerLoop(int index) {
                 + " · " + dobString(identity) + " · " + identity.gender);
 
         Mailbox mailbox;
-        bool mailOk = false;
-        for (int mailTry = 0; mailTry < 5 && g_running.load() && !mailOk; mailTry++) {
-            mailOk = createMailbox(mailbox);
-            if (!mailOk && g_running.load()) {
-                callLog(lane, "mailbox busy · retrying");
-                sleepInterruptible(700 + mailTry * 500 + rnd(400));
-            }
-        }
-        if (!mailOk) {
-            failLane(lane, "mailbox create failed");
-            unregisterLane(lane);
-            continue;
-        }
-        callLog(lane, "inbox " + mailbox.email + " · " + mailbox.provider + " ready");
-
         int type = 0;
         std::string data;
         bool got = false;
+        bool mailGaveUp = false;
+
         for (int spawnTry = 1; spawnTry <= 3 && g_running.load() && !got; spawnTry++) {
-            callStage(lane, spawnTry == 1 ? "opening" : "reopening");
             if (spawnTry > 1) {
                 auto st = laneState(lane);
                 if (st != nullptr) {
@@ -1149,6 +1135,25 @@ void workerLoop(int index) {
                 }
                 callLog(lane, "fresh webview · try " + std::to_string(spawnTry));
             }
+
+            // Fresh inbox per try: a rejected signup is usually the email
+            // domain, so reusing the same inbox just repeats the rejection.
+            bool mailOk = false;
+            for (int mailTry = 0; mailTry < 5 && g_running.load() && !mailOk; mailTry++) {
+                mailOk = createMailbox(mailbox);
+                if (!mailOk && g_running.load()) {
+                    callLog(lane, "mailbox busy · retrying");
+                    sleepInterruptible(700 + mailTry * 500 + rnd(400));
+                }
+            }
+            if (!mailOk) {
+                failLane(lane, "mailbox create failed");
+                mailGaveUp = true;
+                break;
+            }
+            callLog(lane, "inbox " + mailbox.email + " · " + mailbox.provider + " ready");
+
+            callStage(lane, spawnTry == 1 ? "opening" : "reopening");
             callSpawn(lane, identity, mailbox.email);
             type = 0;
             data.clear();
@@ -1158,6 +1163,10 @@ void workerLoop(int index) {
                 callStopLane(lane);
                 sleepInterruptible(500);
             }
+        }
+        if (mailGaveUp) {
+            unregisterLane(lane);
+            continue;
         }
         if (!got) {
             if (g_running.load()) failLane(lane, "lane timed out");
@@ -1185,11 +1194,15 @@ void workerLoop(int index) {
                 int saveType = 0;
                 std::string saveData;
                 if (waitEvent(lane, {5, 6}, 20000, &saveType, &saveData)) {
-                    size_t split = saveData.find('|');
-                    std::string suid = split == std::string::npos ? saveData : saveData.substr(0, split);
-                    std::string scookies = split == std::string::npos ? "" : saveData.substr(split + 1);
-                    if (!suid.empty()) {
-                        recordAccount(lane, identity, mailbox, suid, "unconfirmed", scookies);
+                    if (saveType != 5 && saveType != 6) {
+                        callLog(lane, "save aborted · " + saveData);
+                    } else {
+                        size_t split = saveData.find('|');
+                        std::string suid = split == std::string::npos ? saveData : saveData.substr(0, split);
+                        std::string scookies = split == std::string::npos ? "" : saveData.substr(split + 1);
+                        if (!suid.empty()) {
+                            recordAccount(lane, identity, mailbox, suid, "unconfirmed", scookies);
+                        }
                     }
                 }
                 callStopLane(lane);

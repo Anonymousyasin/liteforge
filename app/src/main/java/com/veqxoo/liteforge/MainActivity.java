@@ -857,7 +857,7 @@ public final class MainActivity extends Activity implements LaneManager.Listener
             toast("stop the run before sending the workbook");
             return;
         }
-        String cached = prefs.getString("tgChatId", "");
+        String cached = prefs.getString("tgChatId", TelegramUploader.DEFAULT_CHAT_ID);
         if (!cached.isEmpty()) {
             uploadWorkbook(file, cached);
             return;

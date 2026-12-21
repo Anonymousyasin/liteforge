@@ -340,9 +340,12 @@ public final class LiteLane {
                     + "var vis=function(e){return !!e&&!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);};"
                     + "var label=function(e){return ((e.getAttribute&&(e.getAttribute('aria-label')||''))+' '+(e.innerText||e.textContent||'')).replace(/\\s+/g,' ').trim();};"
                     + "var href=function(e){return (e.getAttribute&&(e.getAttribute('href')||''))||'';};"
+                    + "var inputs=[].slice.call(document.querySelectorAll('input[type=file]'));"
+                    + "if(inputs.length)return 'input';"
                     + "var nodes=[].slice.call(document.querySelectorAll('a,div,span,button,[role=button]')).filter(vis);"
-                    + "var el=nodes.find(function(e){var t=label(e);if(/\\/(profile[\\/._-]?(picture|photo)|avatar)/i.test(href(e)))return true;return t.length>0&&t.length<70&&/profile (picture|photo)|update (profile )?(picture|photo)|change (profile )?(picture|photo)|edit profile|avatar/i.test(t);});"
-                    + "if(!el)return 'missing';"
+                    + "var el=nodes.find(function(e){var t=label(e);if(/\\/(profile[\\/._-]?(picture|photo)|avatar|photo\\.php)/i.test(href(e)))return true;return t.length>0&&t.length<70&&/profile (picture|photo)|update (profile )?(picture|photo)|change (profile )?(picture|photo)|edit profile|avatar/i.test(t);});"
+                    + "if(!el){var img=[].slice.call(document.querySelectorAll('img')).filter(function(e){return vis(e)&&/profile|avatar/i.test((e.getAttribute('alt')||'')+' '+(e.getAttribute('src')||''));})[0];if(img)el=img.closest('a,[role=button]')||img;}"
+                    + "if(!el)return 'missing:'+location.href.slice(0,80);"
                     + "try{el.scrollIntoView({block:'center'});}catch(e){}"
                     + "try{el.click();}catch(e){return 'clickfail';}"
                     + "return 'clicked';"
@@ -430,6 +433,8 @@ public final class LiteLane {
     private final boolean pfpEnabled;
     private boolean pfpRan;
     private int pfpStep;
+    private int pfpTries;
+    private int pfpSaveTries;
     private long pfpAt;
     private String pfpBase64 = "";
     private File pfpFile;
@@ -1315,8 +1320,15 @@ public final class LiteLane {
             case 0:
                 js(PFP_TRIGGER_JS, value -> {
                     log("pfp · trigger " + value);
-                    pfpStep = 1;
-                    schedule(1500);
+                    boolean opened = value != null
+                            && (value.startsWith("clicked") || value.equals("input"));
+                    pfpTries++;
+                    if (opened || pfpTries >= 4) {
+                        pfpStep = 1;
+                        schedule(opened ? 1500 : 300);
+                    } else {
+                        schedule(1200);
+                    }
                 });
                 break;
             case 1:
@@ -1334,8 +1346,13 @@ public final class LiteLane {
             case 2:
                 js(PFP_SAVE_JS, value -> {
                     log("pfp · save " + value);
-                    pfpStep = 3;
-                    schedule(700);
+                    pfpSaveTries++;
+                    if ("saved".equals(value) || pfpSaveTries >= 2) {
+                        pfpStep = 3;
+                        schedule(700);
+                    } else {
+                        schedule(900);
+                    }
                 });
                 break;
             default:
