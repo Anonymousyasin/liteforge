@@ -20,15 +20,17 @@ use crate::text::{
 pub enum Provider {
     MailTm,
     TempMailIo,
+    TempMailOrg,
     Maildrop,
     Guerrilla,
     MailGw,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 5] = [
+    pub const ALL: [Provider; 6] = [
         Provider::MailTm,
         Provider::TempMailIo,
+        Provider::TempMailOrg,
         Provider::Maildrop,
         Provider::Guerrilla,
         Provider::MailGw,
@@ -38,6 +40,7 @@ impl Provider {
         match self {
             Provider::MailTm => "mail.tm",
             Provider::TempMailIo => "temp-mail.io",
+            Provider::TempMailOrg => "temp-mail.org",
             Provider::Maildrop => "maildrop.cc",
             Provider::Guerrilla => "guerrillamail",
             Provider::MailGw => "mail.gw",
@@ -225,6 +228,24 @@ fn create_temp_mail_io(host: &dyn Host) -> Option<Mailbox> {
     Some(mailbox)
 }
 
+// web2.temp-mail.org hands out an anonymous inbox plus a JWT; Cloudflare lets
+// the app's Chrome user agent through, so no extra headers are needed.
+fn create_temp_mail_org(host: &dyn Host) -> Option<Mailbox> {
+    let (code, body) = http_call(host, "POST", "https://web2.temp-mail.org/mailbox", "", "");
+    if code != 200 && code != 201 {
+        host.log(0, &format!("temp-mail.org create -> {}", code));
+        return None;
+    }
+    let mut mailbox = Mailbox::new(Provider::TempMailOrg);
+    mailbox.email = value(&body, "mailbox");
+    mailbox.token = value(&body, "token");
+    mailbox.password = password(16);
+    if mailbox.email.is_empty() || mailbox.token.is_empty() {
+        return None;
+    }
+    Some(mailbox)
+}
+
 fn create_maildrop(host: &dyn Host) -> Option<Mailbox> {
     let mut mailbox = Mailbox::new(Provider::Maildrop);
     mailbox.email = format!("{}@maildrop.cc", login(12));
@@ -309,6 +330,7 @@ pub fn create_mailbox(host: &dyn Host, running: &AtomicBool) -> Option<Mailbox> 
                 Provider::MailTm => create_zeon(host, provider, "api.mail.tm", 0, running),
                 Provider::MailGw => create_zeon(host, provider, "api.mail.gw", 1, running),
                 Provider::TempMailIo => create_temp_mail_io(host),
+                Provider::TempMailOrg => create_temp_mail_org(host),
                 Provider::Maildrop => create_maildrop(host),
                 Provider::Guerrilla => create_guerrilla(host),
             };
@@ -366,6 +388,20 @@ fn fetch_temp_mail_io(host: &dyn Host, mailbox: &Mailbox) -> String {
         ),
         "",
         "",
+    );
+    if status != 200 {
+        return String::new();
+    }
+    extract_code_loose(&body)
+}
+
+fn fetch_temp_mail_org(host: &dyn Host, mailbox: &Mailbox) -> String {
+    let (status, body) = http_call(
+        host,
+        "GET",
+        "https://web2.temp-mail.org/messages",
+        "",
+        &mailbox.token,
     );
     if status != 200 {
         return String::new();
@@ -466,6 +502,7 @@ pub fn poll_code(
             Provider::MailTm => fetch_zeon(host, mailbox, "api.mail.tm"),
             Provider::MailGw => fetch_zeon(host, mailbox, "api.mail.gw"),
             Provider::TempMailIo => fetch_temp_mail_io(host, mailbox),
+            Provider::TempMailOrg => fetch_temp_mail_org(host, mailbox),
             Provider::Maildrop => fetch_maildrop(host, mailbox),
             Provider::Guerrilla => fetch_guerrilla(host, mailbox),
         };
@@ -578,6 +615,17 @@ mod tests {
         let mailbox = create_temp_mail_io(&host).unwrap();
         assert_eq!(mailbox.email, "abc@temp.test");
         assert_eq!(mailbox.token, "secret");
+    }
+
+    #[test]
+    fn temp_mail_org_parses_creation() {
+        let host = FakeHost::new(vec![(
+            "200",
+            r#"{"token":"jwt","mailbox":"abc@konceptuel.com"}"#,
+        )]);
+        let mailbox = create_temp_mail_org(&host).unwrap();
+        assert_eq!(mailbox.email, "abc@konceptuel.com");
+        assert_eq!(mailbox.token, "jwt");
     }
 
     #[test]

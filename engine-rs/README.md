@@ -27,9 +27,10 @@ when one is unhealthy:
 
 1. **mail.tm** – primary, shares the Zeon API.
 2. **temp-mail.io** – anonymous inbox + API token.
-3. **maildrop.cc** – no setup; any local part is a live inbox.
-4. **guerrillamail** – session address + sid token.
-5. **mail.gw** – Zeon peer of mail.tm.
+3. **temp-mail.org** – anonymous inbox + JWT (`web2.temp-mail.org`).
+4. **maildrop.cc** – no setup; any local part is a live inbox.
+5. **guerrillamail** – session address + sid token.
+6. **mail.gw** – Zeon peer of mail.tm.
 
 A Zeon host with no public domains or a 429 is put on cooldown (2 min / 60 s)
 so lanes do not stall on it. Each provider has its own read path; the saved

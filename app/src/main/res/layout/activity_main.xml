@@ -895,7 +895,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="mail.tm · temp-mail · maildrop · guerrilla"
+                        android:text="mail.tm · temp-mail.io/org · maildrop · guerrilla"
                         android:textColor="@color/muted"
                         android:textSize="11sp" />
                 </LinearLayout>

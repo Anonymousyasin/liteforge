@@ -578,6 +578,23 @@ bool createTempMailIo(Mailbox& mailbox) {
     return !mailbox.email.empty();
 }
 
+// web2.temp-mail.org hands out an anonymous inbox plus a JWT; Cloudflare lets
+// the app's Chrome user agent through, so no extra headers are needed.
+bool createTempMailOrg(Mailbox& mailbox) {
+    std::string created = callHttp("POST", "https://web2.temp-mail.org/mailbox", "", "");
+    int code = httpStatus(created);
+    if (code != 200 && code != 201) {
+        LOGI("temp-mail.org create -> %d", code);
+        return false;
+    }
+    std::string body = httpBody(created);
+    mailbox.email = jsonValue(body, "mailbox");
+    mailbox.token = jsonValue(body, "token");
+    mailbox.password = randomPassword(16);
+    mailbox.provider = "temp-mail.org";
+    return !mailbox.email.empty() && !mailbox.token.empty();
+}
+
 // maildrop.cc needs no setup at all: any local part is already a live inbox.
 // One probe request keeps a dead service from burning a whole lane.
 bool createMaildrop(Mailbox& mailbox) {
@@ -620,14 +637,15 @@ bool createMailbox(Mailbox& mailbox) {
         start = g_mailProviderSeq++;
     }
     for (int round = 0; round < 3 && g_running.load(); round++) {
-        for (int i = 0; i < 5 && g_running.load(); i++) {
-            int which = (start + i) % 5;
+        for (int i = 0; i < 6 && g_running.load(); i++) {
+            int which = (start + i) % 6;
             bool created = false;
             switch (which) {
                 case 0: created = createZeonMailbox(mailbox, "api.mail.tm", g_mailtmCooldownUntil); break;
                 case 1: created = createTempMailIo(mailbox); break;
-                case 2: created = createMaildrop(mailbox); break;
-                case 3: created = createGuerrilla(mailbox); break;
+                case 2: created = createTempMailOrg(mailbox); break;
+                case 3: created = createMaildrop(mailbox); break;
+                case 4: created = createGuerrilla(mailbox); break;
                 default: created = createZeonMailbox(mailbox, "api.mail.gw", g_mailgwCooldownUntil); break;
             }
             if (created) {
@@ -970,6 +988,13 @@ std::string fetchTempMailIoCode(Mailbox& mailbox) {
     return extractCodeLoose(httpBody(response));
 }
 
+std::string fetchTempMailOrgCode(Mailbox& mailbox) {
+    std::string response = callHttp("GET", "https://web2.temp-mail.org/messages",
+                                    "", mailbox.token);
+    if (httpStatus(response) != 200) return "";
+    return extractCodeLoose(httpBody(response));
+}
+
 std::string fetchMaildropCode(Mailbox& mailbox) {
     std::string alias = mailbox.email.substr(0, mailbox.email.find('@'));
     std::string query = "{\"query\":\"query { inbox(mailbox:\\\"" + alias
@@ -1022,6 +1047,7 @@ std::string pollCode(Mailbox& mailbox, int timeoutSeconds) {
         if (mailbox.provider == "mail.tm") code = fetchZeonCode(mailbox, "api.mail.tm");
         else if (mailbox.provider == "mail.gw") code = fetchZeonCode(mailbox, "api.mail.gw");
         else if (mailbox.provider == "temp-mail.io") code = fetchTempMailIoCode(mailbox);
+        else if (mailbox.provider == "temp-mail.org") code = fetchTempMailOrgCode(mailbox);
         else if (mailbox.provider == "maildrop.cc") code = fetchMaildropCode(mailbox);
         else if (mailbox.provider == "guerrillamail") code = fetchGuerrillaCode(mailbox);
         if (!code.empty()) {
