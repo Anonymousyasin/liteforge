@@ -628,6 +628,36 @@ bool createGuerrilla(Mailbox& mailbox) {
     return !mailbox.email.empty() && !mailbox.session.empty();
 }
 
+// tempmail.plus: any address works, guarded by a PIN that reads also need.
+bool createTempMailPlus(Mailbox& mailbox) {
+    mailbox.email = randomLogin(12) + "@rover.info";
+    mailbox.session = std::to_string(1000 + rnd(9000));
+    mailbox.password = randomPassword(16);
+    mailbox.provider = "tempmail.plus";
+    std::string probe = callHttp("GET", "https://tempmail.plus/api/mails?email="
+            + mailbox.email + "&epin=" + mailbox.session, "", "");
+    if (httpStatus(probe) != 200) {
+        LOGI("tempmail.plus probe -> %d", httpStatus(probe));
+        return false;
+    }
+    return true;
+}
+
+// inboxkitten: a catch-all worker, no creation call at all.
+bool createInboxKitten(Mailbox& mailbox) {
+    mailbox.email = randomLogin(12) + "@inboxkitten.com";
+    mailbox.password = randomPassword(16);
+    mailbox.provider = "inboxkitten";
+    std::string recipient = mailbox.email.substr(0, mailbox.email.find('@'));
+    std::string probe = callHttp("GET",
+            "https://inboxkitten.com/api/v1/mail/list?recipient=" + recipient, "", "");
+    if (httpStatus(probe) != 200) {
+        LOGI("inboxkitten probe -> %d", httpStatus(probe));
+        return false;
+    }
+    return true;
+}
+
 bool createMailbox(Mailbox& mailbox) {
     MailSlot slot;
     if (!slot.ok) return false;
@@ -637,8 +667,8 @@ bool createMailbox(Mailbox& mailbox) {
         start = g_mailProviderSeq++;
     }
     for (int round = 0; round < 3 && g_running.load(); round++) {
-        for (int i = 0; i < 6 && g_running.load(); i++) {
-            int which = (start + i) % 6;
+        for (int i = 0; i < 8 && g_running.load(); i++) {
+            int which = (start + i) % 8;
             bool created = false;
             switch (which) {
                 case 0: created = createZeonMailbox(mailbox, "api.mail.tm", g_mailtmCooldownUntil); break;
@@ -646,6 +676,8 @@ bool createMailbox(Mailbox& mailbox) {
                 case 2: created = createTempMailOrg(mailbox); break;
                 case 3: created = createMaildrop(mailbox); break;
                 case 4: created = createGuerrilla(mailbox); break;
+                case 5: created = createTempMailPlus(mailbox); break;
+                case 6: created = createInboxKitten(mailbox); break;
                 default: created = createZeonMailbox(mailbox, "api.mail.gw", g_mailgwCooldownUntil); break;
             }
             if (created) {
@@ -1039,6 +1071,40 @@ std::string fetchGuerrillaCode(Mailbox& mailbox) {
     return "";
 }
 
+std::string fetchTempMailPlusCode(Mailbox& mailbox) {
+    std::string inbox = "https://tempmail.plus/api/mails?email=" + mailbox.email
+            + "&epin=" + mailbox.session;
+    std::string response = callHttp("GET", inbox, "", "");
+    if (httpStatus(response) != 200) return "";
+    std::string body = httpBody(response);
+    std::string code = codeFromText(jsonStringField(body, "mail_subject"));
+    if (!code.empty()) return code;
+    for (const std::string& excerpt : jsonStringValues(body, "mail_excerpt", 5)) {
+        code = codeFromText(excerpt);
+        if (!code.empty()) return code;
+    }
+    for (long long id : numericValues(body, "mail_id", 5)) {
+        std::string key = std::to_string(id);
+        if (mailbox.checked.count(key)) continue;
+        std::string mail = callHttp("GET",
+                "https://tempmail.plus/api/mails/" + key + "?email=" + mailbox.email
+                        + "&epin=" + mailbox.session, "", "");
+        if (httpStatus(mail) != 200) continue;
+        mailbox.checked.insert(key);
+        code = extractCodeLoose(httpBody(mail));
+        if (!code.empty()) return code;
+    }
+    return "";
+}
+
+std::string fetchInboxKittenCode(Mailbox& mailbox) {
+    std::string recipient = mailbox.email.substr(0, mailbox.email.find('@'));
+    std::string response = callHttp("GET",
+            "https://inboxkitten.com/api/v1/mail/list?recipient=" + recipient, "", "");
+    if (httpStatus(response) != 200) return "";
+    return extractCodeLoose(httpBody(response));
+}
+
 std::string pollCode(Mailbox& mailbox, int timeoutSeconds) {
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
     int waitMs = 250;
@@ -1050,6 +1116,8 @@ std::string pollCode(Mailbox& mailbox, int timeoutSeconds) {
         else if (mailbox.provider == "temp-mail.org") code = fetchTempMailOrgCode(mailbox);
         else if (mailbox.provider == "maildrop.cc") code = fetchMaildropCode(mailbox);
         else if (mailbox.provider == "guerrillamail") code = fetchGuerrillaCode(mailbox);
+        else if (mailbox.provider == "tempmail.plus") code = fetchTempMailPlusCode(mailbox);
+        else if (mailbox.provider == "inboxkitten") code = fetchInboxKittenCode(mailbox);
         if (!code.empty()) {
             bool fresh = false;
             {

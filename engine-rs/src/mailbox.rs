@@ -23,16 +23,20 @@ pub enum Provider {
     TempMailOrg,
     Maildrop,
     Guerrilla,
+    TempMailPlus,
+    InboxKitten,
     MailGw,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 6] = [
+    pub const ALL: [Provider; 8] = [
         Provider::MailTm,
         Provider::TempMailIo,
         Provider::TempMailOrg,
         Provider::Maildrop,
         Provider::Guerrilla,
+        Provider::TempMailPlus,
+        Provider::InboxKitten,
         Provider::MailGw,
     ];
 
@@ -43,6 +47,8 @@ impl Provider {
             Provider::TempMailOrg => "temp-mail.org",
             Provider::Maildrop => "maildrop.cc",
             Provider::Guerrilla => "guerrillamail",
+            Provider::TempMailPlus => "tempmail.plus",
+            Provider::InboxKitten => "inboxkitten",
             Provider::MailGw => "mail.gw",
         }
     }
@@ -286,6 +292,42 @@ fn create_guerrilla(host: &dyn Host) -> Option<Mailbox> {
     Some(mailbox)
 }
 
+// tempmail.plus: any address works, guarded by a PIN that reads also need.
+fn create_temp_mail_plus(host: &dyn Host) -> Option<Mailbox> {
+    let mut mailbox = Mailbox::new(Provider::TempMailPlus);
+    mailbox.email = format!("{}@rover.info", login(12));
+    mailbox.session = (1000 + below(9000)).to_string();
+    mailbox.password = password(16);
+    let probe = format!(
+        "https://tempmail.plus/api/mails?email={}&epin={}",
+        mailbox.email, mailbox.session
+    );
+    let (status, _) = http_call(host, "GET", &probe, "", "");
+    if status != 200 {
+        host.log(0, &format!("tempmail.plus probe -> {}", status));
+        return None;
+    }
+    Some(mailbox)
+}
+
+// inboxkitten: a catch-all worker, no creation call at all.
+fn create_inboxkitten(host: &dyn Host) -> Option<Mailbox> {
+    let mut mailbox = Mailbox::new(Provider::InboxKitten);
+    mailbox.email = format!("{}@inboxkitten.com", login(12));
+    mailbox.password = password(16);
+    let recipient = mailbox.email.split('@').next().unwrap_or("");
+    let probe = format!(
+        "https://inboxkitten.com/api/v1/mail/list?recipient={}",
+        recipient
+    );
+    let (status, _) = http_call(host, "GET", &probe, "", "");
+    if status != 200 {
+        host.log(0, &format!("inboxkitten probe -> {}", status));
+        return None;
+    }
+    Some(mailbox)
+}
+
 fn domains_from(body: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut pos = 0;
@@ -333,6 +375,8 @@ pub fn create_mailbox(host: &dyn Host, running: &AtomicBool) -> Option<Mailbox> 
                 Provider::TempMailOrg => create_temp_mail_org(host),
                 Provider::Maildrop => create_maildrop(host),
                 Provider::Guerrilla => create_guerrilla(host),
+                Provider::TempMailPlus => create_temp_mail_plus(host),
+                Provider::InboxKitten => create_inboxkitten(host),
             };
             if let Some(mut mailbox) = mailbox {
                 mailbox.set_provider(provider);
@@ -438,6 +482,70 @@ fn fetch_maildrop(host: &dyn Host, mailbox: &Mailbox) -> String {
     String::new()
 }
 
+fn fetch_temp_mail_plus(host: &dyn Host, mailbox: &mut Mailbox) -> String {
+    let inbox = format!(
+        "https://tempmail.plus/api/mails?email={}&epin={}",
+        mailbox.email, mailbox.session
+    );
+    let (status, body) = http_call(host, "GET", &inbox, "", "");
+    if status != 200 {
+        return String::new();
+    }
+    let code = code_from_text(&string_field(&body, "mail_subject"));
+    if !code.is_empty() {
+        return code;
+    }
+    for excerpt in string_values(&body, "mail_excerpt", 5) {
+        let code = code_from_text(&excerpt);
+        if !code.is_empty() {
+            return code;
+        }
+    }
+    for id in numeric_values(&body, "mail_id", 5) {
+        let key = id.to_string();
+        if mailbox.checked.contains(&key) {
+            continue;
+        }
+        let (status, mail) = http_call(
+            host,
+            "GET",
+            &format!(
+                "https://tempmail.plus/api/mails/{}?email={}&epin={}",
+                key, mailbox.email, mailbox.session
+            ),
+            "",
+            "",
+        );
+        if status != 200 {
+            continue;
+        }
+        mailbox.checked.insert(key);
+        let code = extract_code_loose(&mail);
+        if !code.is_empty() {
+            return code;
+        }
+    }
+    String::new()
+}
+
+fn fetch_inboxkitten(host: &dyn Host, mailbox: &Mailbox) -> String {
+    let recipient = mailbox.email.split('@').next().unwrap_or("");
+    let (status, body) = http_call(
+        host,
+        "GET",
+        &format!(
+            "https://inboxkitten.com/api/v1/mail/list?recipient={}",
+            recipient
+        ),
+        "",
+        "",
+    );
+    if status != 200 {
+        return String::new();
+    }
+    extract_code_loose(&body)
+}
+
 fn fetch_guerrilla(host: &dyn Host, mailbox: &mut Mailbox) -> String {
     let (status, body) = http_call(
         host,
@@ -505,6 +613,8 @@ pub fn poll_code(
             Provider::TempMailOrg => fetch_temp_mail_org(host, mailbox),
             Provider::Maildrop => fetch_maildrop(host, mailbox),
             Provider::Guerrilla => fetch_guerrilla(host, mailbox),
+            Provider::TempMailPlus => fetch_temp_mail_plus(host, mailbox),
+            Provider::InboxKitten => fetch_inboxkitten(host, mailbox),
         };
         if !code.is_empty() {
             let fresh = seen.lock().unwrap().insert(code.clone());
@@ -626,6 +736,21 @@ mod tests {
         let mailbox = create_temp_mail_org(&host).unwrap();
         assert_eq!(mailbox.email, "abc@konceptuel.com");
         assert_eq!(mailbox.token, "jwt");
+    }
+
+    #[test]
+    fn tempmail_plus_creation_probes_inbox() {
+        let host = FakeHost::new(vec![("200", r#"{"result":true,"mail_list":[]}"#)]);
+        let mailbox = create_temp_mail_plus(&host).unwrap();
+        assert!(mailbox.email.ends_with("@rover.info"));
+        assert_eq!(mailbox.session.len(), 4);
+    }
+
+    #[test]
+    fn inboxkitten_creation_probes_list() {
+        let host = FakeHost::new(vec![("200", "[]")]);
+        let mailbox = create_inboxkitten(&host).unwrap();
+        assert!(mailbox.email.ends_with("@inboxkitten.com"));
     }
 
     #[test]

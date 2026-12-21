@@ -30,7 +30,9 @@ when one is unhealthy:
 3. **temp-mail.org** – anonymous inbox + JWT (`web2.temp-mail.org`).
 4. **maildrop.cc** – no setup; any local part is a live inbox.
 5. **guerrillamail** – session address + sid token.
-6. **mail.gw** – Zeon peer of mail.tm.
+6. **tempmail.plus** – any address plus a PIN that reads need.
+7. **inboxkitten** – catch-all worker, list endpoint only.
+8. **mail.gw** – Zeon peer of mail.tm.
 
 A Zeon host with no public domains or a 429 is put on cooldown (2 min / 60 s)
 so lanes do not stall on it. Each provider has its own read path; the saved
