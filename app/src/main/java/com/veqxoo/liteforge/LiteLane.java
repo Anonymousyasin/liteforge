@@ -416,6 +416,7 @@ public final class LiteLane {
     private int submitMode;
     private int disabledTries;
     private int recoverCount;
+    private int softRejects;
     private int fillTries;
     private int fillEmpty;
     private int emptyChecks;
@@ -941,7 +942,9 @@ public final class LiteLane {
             comboIndex = 0;
             stage("submitting");
             state = S_SUBMIT;
-            schedule(80);
+            // Human pacing: a form filled and submitted in under a second is a
+            // bot signature; spread the first click too.
+            schedule(900 + (long) (Math.random() * 2400));
             return;
         }
         final String label = COMBO_LABELS[index];
@@ -1084,6 +1087,19 @@ public final class LiteLane {
                 boolean server = isServerError(error);
                 boolean form = isFormError(error);
                 if (server || !form) {
+                    if (isRetryableReject(error) && softRejects < 2 && now - submitAt > 1200L) {
+                        // "Please try again" is often a transient flag, not a
+                        // dead domain: refire the same form after a beat.
+                        softRejects++;
+                        log("soft reject · " + error + " · retrying in-lane");
+                        stage("retrying");
+                        submitTries = 0;
+                        submitMode = 0;
+                        state = S_SUBMIT;
+                        schedule(2200 + (long) (Math.random() * 2600));
+                        return;
+                    }
+                    log("reject url · " + url);
                     fail("signup rejected · " + error);
                     return;
                 }
@@ -1138,6 +1154,14 @@ public final class LiteLane {
             }
             schedule(300);
         });
+    }
+
+    private boolean isRetryableReject(String text) {
+        if (text == null) return false;
+        String e = text.toLowerCase(Locale.ROOT);
+        return e.contains("error occurred during your registration")
+                || e.contains("please try again")
+                || e.contains("try again later");
     }
 
     private boolean isServerError(String text) {
