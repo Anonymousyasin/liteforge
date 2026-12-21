@@ -86,7 +86,10 @@ struct Identity {
 struct Mailbox {
     std::string email;
     std::string password;
-    std::string token;
+    std::string token;    // bearer/API token for the provider, when it has one
+    std::string session;  // extra provider secret (guerrilla sid, etc.)
+    std::string provider; // human-readable provider id, logged and saved with the account
+    std::set<std::string> checked; // message ids already parsed
 };
 
 const char* FIRST_F[] = {
@@ -425,11 +428,17 @@ std::vector<std::string> domainsFrom(const std::string& body) {
         size_t end = body.find('"', pos);
         if (end == std::string::npos) break;
         std::string domain = body.substr(pos, end - pos);
-        std::string context = body.substr(pos, std::min<size_t>(260, body.size() - pos));
-        std::string lowContext = lower(context);
+        // Only this domain's own object: a look-ahead window leaks the next
+        // entry's flags into the decision.
+        size_t objectStart = body.rfind('{', pos);
+        size_t objectEnd = body.find('}', end);
+        std::string context = lower(body.substr(
+                objectStart == std::string::npos ? 0 : objectStart,
+                (objectEnd == std::string::npos ? body.size() : objectEnd)
+                        - (objectStart == std::string::npos ? 0 : objectStart)));
         if (!domain.empty()
-                && lowContext.find("\"isprivate\":true") == std::string::npos
-                && lowContext.find("\"isactive\":false") == std::string::npos) {
+                && context.find("\"isprivate\":true") == std::string::npos
+                && context.find("\"isactive\":false") == std::string::npos) {
             out.push_back(domain);
         }
         pos = end;
@@ -467,79 +476,169 @@ struct MailSlot {
     }
 };
 
+long long nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+int httpStatus(const std::string& response) {
+    size_t split = response.find('\n');
+    return split == std::string::npos ? 0 : std::atoi(response.substr(0, split).c_str());
+}
+
+std::string httpBody(const std::string& response) {
+    size_t split = response.find('\n');
+    return split == std::string::npos ? "" : response.substr(split + 1);
+}
+
+std::mutex g_mailCooldownMutex;
+long long g_mailtmCooldownUntil = 0;
+long long g_mailgwCooldownUntil = 0;
+int g_mailProviderSeq = 0;
+
+// mail.tm / mail.gw share the Zeon API. A host that reports no public domains
+// (mail.tm regularly purges them) or rate-limits us is skipped for a while so
+// lanes fall through to the next provider instead of stalling on it.
+bool createZeonMailbox(Mailbox& mailbox, const std::string& host, long long& cooldownUntil) {
+    {
+        std::lock_guard<std::mutex> lock(g_mailCooldownMutex);
+        if (nowMs() < cooldownUntil) return false;
+    }
+    std::string response = callHttp("GET", "https://" + host + "/domains", "", "");
+    int status = httpStatus(response);
+    if (status != 200) {
+        LOGI("%s domains -> %d (cooling)", host.c_str(), status);
+        std::lock_guard<std::mutex> lock(g_mailCooldownMutex);
+        cooldownUntil = nowMs() + (status == 429 ? 60000 : 20000);
+        return false;
+    }
+    std::vector<std::string> domains = domainsFrom(httpBody(response));
+    if (domains.empty()) {
+        LOGI("%s no public domains (cooling)", host.c_str());
+        std::lock_guard<std::mutex> lock(g_mailCooldownMutex);
+        cooldownUntil = nowMs() + 120000;
+        return false;
+    }
+    size_t tries = std::min<size_t>(domains.size(), 3);
+    for (size_t i = 0; i < tries && g_running.load(); i++) {
+        const std::string& domain = domains[(i + static_cast<size_t>(rnd(1000))) % domains.size()];
+        mailbox.email = randomLogin(12) + "@" + domain;
+        mailbox.password = randomPassword(16);
+        std::string payload = "{\"address\":\"" + mailbox.email
+                + "\",\"password\":\"" + mailbox.password + "\"}";
+        std::string created = callHttp("POST", "https://" + host + "/accounts", payload, "");
+        int code = httpStatus(created);
+        if (code == 429) {
+            LOGI("%s account -> 429 (cooling)", host.c_str());
+            std::lock_guard<std::mutex> lock(g_mailCooldownMutex);
+            cooldownUntil = nowMs() + 90000;
+            return false;
+        }
+        if (code != 200 && code != 201) {
+            LOGI("%s account -> %d", host.c_str(), code);
+            sleepInterruptible(300 + rnd(250));
+            continue;
+        }
+        std::string tokenResponse = callHttp("POST", "https://" + host + "/token", payload, "");
+        int tokenCode = httpStatus(tokenResponse);
+        if (tokenCode == 429) {
+            LOGI("%s token -> 429 (cooling)", host.c_str());
+            std::lock_guard<std::mutex> lock(g_mailCooldownMutex);
+            cooldownUntil = nowMs() + 90000;
+            return false;
+        }
+        if (tokenCode != 200) {
+            LOGI("%s token -> %d", host.c_str(), tokenCode);
+            continue;
+        }
+        mailbox.token = jsonValue(httpBody(tokenResponse), "token");
+        if (!mailbox.token.empty()) {
+            mailbox.provider = host == "api.mail.tm" ? "mail.tm" : "mail.gw";
+            return true;
+        }
+    }
+    return false;
+}
+
+// api.internal.temp-mail.io hands out an anonymous inbox plus its token.
+bool createTempMailIo(Mailbox& mailbox) {
+    std::string created = callHttp("POST",
+            "https://api.internal.temp-mail.io/api/v3/email/new",
+            "{\"min_name_length\":10,\"max_name_length\":10}", "");
+    int code = httpStatus(created);
+    if (code != 200 && code != 201) {
+        LOGI("temp-mail.io create -> %d", code);
+        return false;
+    }
+    std::string body = httpBody(created);
+    mailbox.email = jsonValue(body, "email");
+    mailbox.token = jsonValue(body, "token");
+    mailbox.password = randomPassword(16);
+    mailbox.provider = "temp-mail.io";
+    return !mailbox.email.empty();
+}
+
+// maildrop.cc needs no setup at all: any local part is already a live inbox.
+// One probe request keeps a dead service from burning a whole lane.
+bool createMaildrop(Mailbox& mailbox) {
+    mailbox.email = randomLogin(12) + "@maildrop.cc";
+    mailbox.password = randomPassword(16);
+    mailbox.provider = "maildrop.cc";
+    std::string alias = mailbox.email.substr(0, mailbox.email.find('@'));
+    std::string query = "{\"query\":\"query { inbox(mailbox:\\\"" + alias + "\\\") { id } }\"}";
+    std::string probe = callHttp("POST", "https://api.maildrop.cc/graphql", query, "");
+    if (httpStatus(probe) != 200) {
+        LOGI("maildrop.cc probe -> %d", httpStatus(probe));
+        return false;
+    }
+    return true;
+}
+
+// Guerrilla Mail hands out a session address + sid token in one call.
+bool createGuerrilla(Mailbox& mailbox) {
+    std::string response = callHttp("GET",
+            "https://api.guerrillamail.com/ajax.php?f=get_email_address&lang=en&site=guerrillamail.com",
+            "", "");
+    if (httpStatus(response) != 200) {
+        LOGI("guerrillamail create -> %d", httpStatus(response));
+        return false;
+    }
+    std::string body = httpBody(response);
+    mailbox.email = jsonValue(body, "email_addr");
+    mailbox.session = jsonValue(body, "sid_token");
+    mailbox.password = randomPassword(16);
+    mailbox.provider = "guerrillamail";
+    return !mailbox.email.empty() && !mailbox.session.empty();
+}
+
 bool createMailbox(Mailbox& mailbox) {
     MailSlot slot;
     if (!slot.ok) return false;
-    mailbox.token.clear();
-    for (int round = 0; round < 10 && g_running.load(); round++) {
-        std::string response = callHttp("GET", "https://api.mail.tm/domains", "", "");
-        size_t split = response.find('\n');
-        int status = split == std::string::npos ? 0
-                                                : std::atoi(response.substr(0, split).c_str());
-        if (status == 429 || status == 0 || status >= 500) {
-            LOGI("mail.tm domains -> %d (waiting)", status);
-            sleepInterruptible(2000 + round * 600 + rnd(700));
-            continue;
-        }
-        if (status != 200) {
-            LOGI("mail.tm domains -> %d", status);
-            sleepInterruptible(1200);
-            continue;
-        }
-        std::string body = response.substr(split + 1);
-        std::vector<std::string> domains = domainsFrom(body);
-        if (domains.empty()) {
-            sleepInterruptible(900);
-            continue;
-        }
-
-        bool throttled = false;
-        size_t tries = std::min<size_t>(domains.size(), 4);
-        for (size_t i = 0; i < tries && !throttled && g_running.load(); i++) {
-            const std::string& domain = domains[(i + static_cast<size_t>(round)) % domains.size()];
-            mailbox.email = randomLogin(12) + "@" + domain;
-            mailbox.password = randomPassword(16);
-            std::string payload = "{\"address\":\"" + mailbox.email
-                    + "\",\"password\":\"" + mailbox.password + "\"}";
-            std::string created = callHttp("POST", "https://api.mail.tm/accounts",
-                                           payload, "");
-            size_t cut = created.find('\n');
-            int code = cut == std::string::npos ? 0
-                                                : std::atoi(created.substr(0, cut).c_str());
-            if (code == 429) {
-                LOGI("mail.tm account -> 429 (waiting)");
-                throttled = true;
-                sleepInterruptible(2200 + round * 600 + rnd(600));
-                break;
+    int start = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_mailCooldownMutex);
+        start = g_mailProviderSeq++;
+    }
+    for (int round = 0; round < 3 && g_running.load(); round++) {
+        for (int i = 0; i < 5 && g_running.load(); i++) {
+            int which = (start + i) % 5;
+            bool created = false;
+            switch (which) {
+                case 0: created = createZeonMailbox(mailbox, "api.mail.tm", g_mailtmCooldownUntil); break;
+                case 1: created = createTempMailIo(mailbox); break;
+                case 2: created = createMaildrop(mailbox); break;
+                case 3: created = createGuerrilla(mailbox); break;
+                default: created = createZeonMailbox(mailbox, "api.mail.gw", g_mailgwCooldownUntil); break;
             }
-            if (code != 200 && code != 201) {
-                LOGI("mail.tm account -> %d", code);
-                sleepInterruptible(350 + rnd(300));
-                continue;
-            }
-            std::string tokenResponse = callHttp("POST", "https://api.mail.tm/token",
-                                                 payload, "");
-            size_t tokenCut = tokenResponse.find('\n');
-            int tokenCode = tokenCut == std::string::npos ? 0
-                    : std::atoi(tokenResponse.substr(0, tokenCut).c_str());
-            if (tokenCode == 429) {
-                LOGI("mail.tm token -> 429 (waiting)");
-                throttled = true;
-                sleepInterruptible(2200 + round * 600 + rnd(600));
-                break;
-            }
-            if (tokenCode != 200) {
-                LOGI("mail.tm token -> %d", tokenCode);
-                sleepInterruptible(350 + rnd(300));
-                continue;
-            }
-            mailbox.token = jsonValue(tokenResponse, "token");
-            if (!mailbox.token.empty()) {
-                sleepInterruptible(220 + rnd(200));
+            if (created) {
+                LOGI("mailbox %s via %s", mailbox.email.c_str(), mailbox.provider.c_str());
+                sleepInterruptible(150 + rnd(150));
                 return true;
             }
+            mailbox.token.clear();
+            mailbox.session.clear();
         }
-        if (!throttled) sleepInterruptible(800 + rnd(500));
+        sleepInterruptible(1200 + round * 700 + rnd(500));
     }
     return false;
 }
@@ -766,45 +865,175 @@ std::string extractCode(const std::string& raw) {
     return codeFromText(stripped);
 }
 
+std::vector<std::string> jsonStringValues(const std::string& json, const std::string& key,
+                                          size_t max) {
+    std::vector<std::string> out;
+    std::string needle = "\"" + key + "\":\"";
+    size_t pos = 0;
+    while (out.size() < max && (pos = json.find(needle, pos)) != std::string::npos) {
+        pos += needle.size();
+        std::string raw;
+        for (size_t i = pos; i < json.size(); ++i) {
+            char c = json[i];
+            if (c == '\\' && i + 1 < json.size()) {
+                raw += c;
+                raw += json[++i];
+                continue;
+            }
+            if (c == '"') {
+                pos = i + 1;
+                break;
+            }
+            raw += c;
+        }
+        out.push_back(jsonUnescape(raw));
+    }
+    return out;
+}
+
+std::vector<long long> numericValues(const std::string& json, const std::string& key,
+                                    size_t max) {
+    std::vector<long long> out;
+    std::string needle = "\"" + key + "\":";
+    size_t pos = 0;
+    while (out.size() < max && (pos = json.find(needle, pos)) != std::string::npos) {
+        pos += needle.size();
+        while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t')) pos++;
+        size_t start = pos;
+        while (pos < json.size() && std::isdigit(static_cast<unsigned char>(json[pos]))) pos++;
+        if (pos > start) out.push_back(std::atoll(json.substr(start, pos - start).c_str()));
+    }
+    return out;
+}
+
+std::string mimeBody(const std::string& raw) {
+    size_t split = raw.find("\r\n\r\n");
+    if (split != std::string::npos) return raw.substr(split + 4);
+    split = raw.find("\n\n");
+    return split == std::string::npos ? raw : raw.substr(split + 2);
+}
+
+// Pulls every JSON string value out of a provider payload and hunts a code in
+// the text, so a provider renaming its fields never breaks OTP extraction.
+std::string extractCodeLoose(const std::string& raw) {
+    std::string text;
+    size_t i = 0;
+    while (i < raw.size()) {
+        if (raw[i] != '"') {
+            text += raw[i++];
+            continue;
+        }
+        std::string value;
+        for (i++; i < raw.size(); ++i) {
+            char c = raw[i];
+            if (c == '\\' && i + 1 < raw.size()) {
+                value += c;
+                value += raw[++i];
+                continue;
+            }
+            if (c == '"') {
+                i++;
+                break;
+            }
+            value += c;
+        }
+        text += jsonUnescape(value);
+        text += '\n';
+    }
+    std::string code = codeFromText(text);
+    if (!code.empty()) return code;
+    return codeFromText(htmlToText(jsonUnescape(raw)));
+}
+
+std::string fetchZeonCode(Mailbox& mailbox, const std::string& host) {
+    std::string response = callHttp("GET", "https://" + host + "/messages?page=1",
+                                    "", mailbox.token);
+    if (httpStatus(response) != 200) return "";
+    std::string body = httpBody(response);
+    for (const std::string& id : messageIds(body)) {
+        if (mailbox.checked.count(id)) continue;
+        std::string message = callHttp("GET", "https://" + host + "/messages/" + id,
+                                       "", mailbox.token);
+        if (httpStatus(message) != 200) continue;
+        mailbox.checked.insert(id);
+        std::string code = extractCode(httpBody(message));
+        if (!code.empty()) return code;
+    }
+    return "";
+}
+
+std::string fetchTempMailIoCode(Mailbox& mailbox) {
+    std::string response = callHttp("GET",
+            "https://api.internal.temp-mail.io/api/v3/email/" + mailbox.email + "/messages",
+            "", "");
+    if (httpStatus(response) != 200) return "";
+    return extractCodeLoose(httpBody(response));
+}
+
+std::string fetchMaildropCode(Mailbox& mailbox) {
+    std::string alias = mailbox.email.substr(0, mailbox.email.find('@'));
+    std::string query = "{\"query\":\"query { inbox(mailbox:\\\"" + alias
+            + "\\\") { id subject headerfrom data html } }\"}";
+    std::string response = callHttp("POST", "https://api.maildrop.cc/graphql", query, "");
+    if (httpStatus(response) != 200) return "";
+    std::string body = httpBody(response);
+    std::string code = codeFromText(jsonStringField(body, "subject"));
+    if (!code.empty()) return code;
+    for (const std::string& data : jsonStringValues(body, "data", 8)) {
+        code = codeFromText(htmlToText(mimeBody(data)));
+        if (!code.empty()) return code;
+    }
+    for (const std::string& html : jsonStringValues(body, "html", 8)) {
+        code = codeFromText(htmlToText(html));
+        if (!code.empty()) return code;
+    }
+    return "";
+}
+
+std::string fetchGuerrillaCode(Mailbox& mailbox) {
+    std::string list = callHttp("GET",
+            "https://api.guerrillamail.com/ajax.php?f=check_email&seq=0&sid_token="
+                    + mailbox.session, "", "");
+    if (httpStatus(list) != 200) return "";
+    std::string body = httpBody(list);
+    std::string code = codeFromText(jsonStringField(body, "mail_subject"));
+    if (!code.empty()) return code;
+    for (long long id : numericValues(body, "mail_id", 6)) {
+        std::string key = std::to_string(id);
+        if (mailbox.checked.count(key)) continue;
+        std::string mail = callHttp("GET",
+                "https://api.guerrillamail.com/ajax.php?f=fetch_email&email_id=" + key
+                        + "&sid_token=" + mailbox.session, "", "");
+        if (httpStatus(mail) != 200) continue;
+        mailbox.checked.insert(key);
+        std::string mailBody = httpBody(mail);
+        code = codeFromText(jsonStringField(mailBody, "mail_subject") + "\n"
+                            + jsonStringField(mailBody, "mail_body"));
+        if (!code.empty()) return code;
+    }
+    return "";
+}
+
 std::string pollCode(Mailbox& mailbox, int timeoutSeconds) {
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
-    std::set<std::string> checked;
     int waitMs = 250;
     while (g_running.load() && std::chrono::steady_clock::now() < deadline) {
-        std::string response = callHttp("GET", "https://api.mail.tm/messages?page=1",
-                                        "", mailbox.token);
-        size_t split = response.find('\n');
-        int status = split == std::string::npos ? 0
-                                                : std::atoi(response.substr(0, split).c_str());
-        if (status == 200) {
-            std::string body = response.substr(split + 1);
-            for (const std::string& id : messageIds(body)) {
-                if (checked.count(id)) continue;
-                std::string message = callHttp("GET", "https://api.mail.tm/messages/" + id,
-                                               "", mailbox.token);
-                size_t cut = message.find('\n');
-                int codeStatus = cut == std::string::npos ? 0
-                        : std::atoi(message.substr(0, cut).c_str());
-                if (codeStatus == 200) {
-                    checked.insert(id);
-                    std::string full = message.substr(cut + 1);
-                    std::string code = extractCode(full);
-                    if (!code.empty()) {
-                        {
-                            std::lock_guard<std::mutex> lock(g_codesMutex);
-                            g_seenCodes.insert(code);
-                        }
-                        LOGI("otp %s from %s", code.c_str(), id.c_str());
-                        return code;
-                    }
-                    LOGI("message %s had no extractable code", id.c_str());
-                } else if (codeStatus == 429) {
-                    break;
-                }
+        std::string code;
+        if (mailbox.provider == "mail.tm") code = fetchZeonCode(mailbox, "api.mail.tm");
+        else if (mailbox.provider == "mail.gw") code = fetchZeonCode(mailbox, "api.mail.gw");
+        else if (mailbox.provider == "temp-mail.io") code = fetchTempMailIoCode(mailbox);
+        else if (mailbox.provider == "maildrop.cc") code = fetchMaildropCode(mailbox);
+        else if (mailbox.provider == "guerrillamail") code = fetchGuerrillaCode(mailbox);
+        if (!code.empty()) {
+            bool fresh = false;
+            {
+                std::lock_guard<std::mutex> lock(g_codesMutex);
+                fresh = g_seenCodes.insert(code).second;
             }
-        } else if (status == 429) {
-            sleepInterruptible(1500);
-            continue;
+            if (fresh) {
+                LOGI("otp %s via %s", code.c_str(), mailbox.provider.c_str());
+                return code;
+            }
         }
         sleepInterruptible(waitMs);
         if (waitMs < 700) waitMs += 150;
@@ -860,6 +1089,7 @@ void recordAccount(int lane, const Identity& identity, const Mailbox& mailbox,
     json += "\"email\":\"" + jsonEscape(mailbox.email) + "\",";
     json += "\"password\":\"" + jsonEscape(identity.password) + "\",";
     json += "\"mailPassword\":\"" + jsonEscape(mailbox.password) + "\",";
+    json += "\"mailProvider\":\"" + jsonEscape(mailbox.provider) + "\",";
     json += "\"twofa\":\"" + jsonEscape(identity.twofa) + "\",";
     json += "\"uid\":\"" + jsonEscape(uid) + "\",";
     json += "\"status\":\"" + jsonEscape(status) + "\",";
@@ -904,7 +1134,7 @@ void workerLoop(int index) {
             unregisterLane(lane);
             continue;
         }
-        callLog(lane, "inbox " + mailbox.email + " · token ready");
+        callLog(lane, "inbox " + mailbox.email + " · " + mailbox.provider + " ready");
 
         int type = 0;
         std::string data;

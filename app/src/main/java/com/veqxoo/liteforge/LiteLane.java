@@ -3,15 +3,18 @@ package com.veqxoo.liteforge;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.webkit.CookieManager;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import androidx.core.content.FileProvider;
 import androidx.webkit.Profile;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
@@ -19,6 +22,7 @@ import androidx.webkit.WebViewFeature;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 
+import java.io.File;
 import java.util.Locale;
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -58,6 +62,7 @@ public final class LiteLane {
     private static final int S_CODE_WAIT = 9;
     private static final int S_DONE = 10;
     private static final int S_TEXT_CHECK = 11;
+    private static final int S_PFP = 12;
 
     private static final String[] COMBO_LABELS = {
             "Select day", "Select month", "Select year", "Gender"
@@ -322,6 +327,55 @@ public final class LiteLane {
                     + "return 'ok';"
                     + "})(CODE)";
 
+    // Post-signup profile photo. Best-effort: the account is already valid, so
+    // every step is bounded and a miss never fails the lane. The image comes
+    // from free unlimited endpoints (RandomImage), gets injected into the
+    // page's file input as a DataTransfer payload, and the WebView file
+    // chooser is answered directly if Facebook opens one instead.
+    private static final String PFP_PROFILE_URL = "https://m.facebook.com/profile.php";
+    private static final long PFP_BUDGET_MS = 15000L;
+
+    private static final String PFP_TRIGGER_JS =
+            "(function(){"
+                    + "var vis=function(e){return !!e&&!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);};"
+                    + "var label=function(e){return ((e.getAttribute&&(e.getAttribute('aria-label')||''))+' '+(e.innerText||e.textContent||'')).replace(/\\s+/g,' ').trim();};"
+                    + "var href=function(e){return (e.getAttribute&&(e.getAttribute('href')||''))||'';};"
+                    + "var nodes=[].slice.call(document.querySelectorAll('a,div,span,button,[role=button]')).filter(vis);"
+                    + "var el=nodes.find(function(e){var t=label(e);if(/\\/(profile[\\/._-]?(picture|photo)|avatar)/i.test(href(e)))return true;return t.length>0&&t.length<70&&/profile (picture|photo)|update (profile )?(picture|photo)|change (profile )?(picture|photo)|edit profile|avatar/i.test(t);});"
+                    + "if(!el)return 'missing';"
+                    + "try{el.scrollIntoView({block:'center'});}catch(e){}"
+                    + "try{el.click();}catch(e){return 'clickfail';}"
+                    + "return 'clicked';"
+                    + "})()";
+
+    private static final String PFP_SET_JS =
+            "(function(b64){"
+                    + "var vis=function(e){return !!e&&!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);};"
+                    + "var bin=atob(b64);var arr=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);"
+                    + "var file=new File([arr],'avatar.jpg',{type:'image/jpeg'});"
+                    + "var inputs=[].slice.call(document.querySelectorAll('input[type=file]'));"
+                    + "var input=inputs.find(function(e){var a=(e.accept||'').toLowerCase();return a.indexOf('image')>=0;})||inputs[0];"
+                    + "if(input){"
+                    + "try{var dt=new DataTransfer();dt.items.add(file);input.files=dt.files;}catch(e){return 'dt-fail';}"
+                    + "try{input.dispatchEvent(new Event('input',{bubbles:true}));}catch(e){}"
+                    + "try{input.dispatchEvent(new Event('change',{bubbles:true}));}catch(e){}"
+                    + "return 'set';}"
+                    + "var btn=[].slice.call(document.querySelectorAll('button,[role=button],div,span,a')).filter(vis).find(function(e){var t=(e.innerText||e.textContent||'').trim().toLowerCase();return t.length<60&&/upload (photo|picture)|choose (photo|picture)|select (photo|picture)|add photo|change photo/i.test(t);});"
+                    + "if(!btn)return 'no-input';"
+                    + "try{btn.click();}catch(e){return 'clickfail';}"
+                    + "return 'upload-clicked';"
+                    + "})(B64)";
+
+    private static final String PFP_SAVE_JS =
+            "(function(){"
+                    + "var vis=function(e){return !!e&&!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);};"
+                    + "var nodes=[].slice.call(document.querySelectorAll('button,[role=button],div,span,a')).filter(vis);"
+                    + "var btn=nodes.find(function(e){var t=(e.innerText||e.textContent||'').trim().toLowerCase();return t==='save'||t==='save photo'||t==='save changes'||t==='done'||t==='set as profile picture';});"
+                    + "if(!btn)return 'no-save';"
+                    + "try{btn.click();}catch(e){return 'clickfail';}"
+                    + "return 'saved';"
+                    + "})()";
+
     private final Context context;
     private final int lane;
     private final String first;
@@ -373,6 +427,16 @@ public final class LiteLane {
     private long codeAt;
     private String uid = "";
     private String cookieHeader = "";
+    private final boolean pfpEnabled;
+    private boolean pfpRan;
+    private int pfpStep;
+    private long pfpAt;
+    private String pfpBase64 = "";
+    private File pfpFile;
+    private boolean pfpFetchDone;
+    private String pendingUid = "";
+    private int pendingType;
+    private String pendingLabel = "";
 
     public LiteLane(Context context, int lane, String first, String last,
                     String email, String password, String day, String month,
@@ -391,6 +455,8 @@ public final class LiteLane {
         this.profile = profile;
         this.profileName = profileName;
         this.listener = listener;
+        this.pfpEnabled = context.getSharedPreferences("liteforge", Context.MODE_PRIVATE)
+                .getBoolean("pfp", true);
     }
 
     public WebView getView() {
@@ -455,6 +521,23 @@ public final class LiteLane {
             @Override
             public boolean onConsoleMessage(android.webkit.ConsoleMessage message) {
                 return true;
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                            FileChooserParams params) {
+                if (pfpFile == null) return false;
+                try {
+                    Uri uri = FileProvider.getUriForFile(context,
+                            context.getPackageName() + ".files", pfpFile);
+                    callback.onReceiveValue(new Uri[]{uri});
+                    log("pfp · file chooser served");
+                    return true;
+                } catch (Throwable error) {
+                    log("pfp · chooser failed · " + error.getClass().getSimpleName());
+                    callback.onReceiveValue(null);
+                    return true;
+                }
             }
         });
 
@@ -565,6 +648,9 @@ public final class LiteLane {
                 break;
             case S_TEXT_CHECK:
                 tickTextCheck();
+                break;
+            case S_PFP:
+                tickPfp();
                 break;
             default:
                 break;
@@ -1190,6 +1276,75 @@ public final class LiteLane {
     }
 
     private void land(String uidValue, int type, String label) {
+        if (pfpEnabled && !pfpRan && web != null && !destroyed) {
+            pfpRan = true;
+            pendingUid = uidValue;
+            pendingType = type;
+            pendingLabel = label;
+            pfpStep = 0;
+            pfpAt = System.currentTimeMillis();
+            stage("pfp");
+            log("account ready · setting profile photo");
+            RandomImage.fetchAsync(context, gender, (file, base64) -> {
+                pfpFile = file;
+                pfpBase64 = base64 == null ? "" : base64;
+                pfpFetchDone = true;
+                if (file == null) log("pfp · no image source");
+            });
+            try {
+                web.loadUrl(PFP_PROFILE_URL);
+            } catch (Throwable ignored) {}
+            state = S_PFP;
+            schedule(1000);
+            return;
+        }
+        finishLand(uidValue, type, label);
+    }
+
+    private void tickPfp() {
+        if (System.currentTimeMillis() - pfpAt > PFP_BUDGET_MS) {
+            log("pfp · budget spent · keeping account");
+            finishLand(pendingUid, pendingType, pendingLabel);
+            return;
+        }
+        if (!pfpFetchDone) {
+            schedule(350);
+            return;
+        }
+        switch (pfpStep) {
+            case 0:
+                js(PFP_TRIGGER_JS, value -> {
+                    log("pfp · trigger " + value);
+                    pfpStep = 1;
+                    schedule(1500);
+                });
+                break;
+            case 1:
+                if (pfpBase64.isEmpty()) {
+                    pfpStep = 3;
+                    schedule(200);
+                    return;
+                }
+                js(PFP_SET_JS.replace("B64", JSONObject.quote(pfpBase64)), value -> {
+                    log("pfp · upload " + value);
+                    pfpStep = 2;
+                    schedule(2000);
+                });
+                break;
+            case 2:
+                js(PFP_SAVE_JS, value -> {
+                    log("pfp · save " + value);
+                    pfpStep = 3;
+                    schedule(700);
+                });
+                break;
+            default:
+                finishLand(pendingUid, pendingType, pendingLabel);
+                break;
+        }
+    }
+
+    private void finishLand(String uidValue, int type, String label) {
         uid = uidValue;
         cookieHeader = readCookies();
         stage(label);

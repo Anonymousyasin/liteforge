@@ -1,0 +1,18 @@
+[package]
+name = "liteforge-engine"
+version = "1.0.0"
+edition = "2021"
+description = "Rust port of the LiteForge native signup engine"
+
+[lib]
+name = "liteforge"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = "0.21"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

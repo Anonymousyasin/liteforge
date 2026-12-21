@@ -5,3 +5,4 @@ out/
 local.properties
 *.iml
 .idea/
+engine-rs/target/

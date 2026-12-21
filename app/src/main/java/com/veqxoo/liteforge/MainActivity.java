@@ -25,6 +25,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.WebView;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -147,6 +148,10 @@ public final class MainActivity extends Activity implements LaneManager.Listener
             manager.clearLog();
         });
         findViewById(R.id.wipeBtn).setOnClickListener(v -> confirmWipe());
+        CheckBox pfpCheck = findViewById(R.id.pfpCheck);
+        pfpCheck.setChecked(prefs.getBoolean("pfp", true));
+        pfpCheck.setOnCheckedChangeListener((button, checked) ->
+                prefs.edit().putBoolean("pfp", checked).apply());
         floatBtn.setOnClickListener(v -> openFloating());
         tgSendBtn.setOnClickListener(v -> sendWorkbook());
         batteryBtn.setOnClickListener(v -> disableBatteryLimits());
