@@ -223,7 +223,7 @@ impl Engine {
         json += &format!("\"email\":\"{}\",", escape(&mailbox.email));
         json += &format!("\"password\":\"{}\",", escape(&identity.password));
         json += &format!("\"mailPassword\":\"{}\",", escape(&mailbox.password));
-        json += &format!("\"mailProvider\":\"{}\",", escape(mailbox.provider.name()));
+        json += "\"mailProvider\":\"temp-mail.io\",";
         json += &format!("\"twofa\":\"{}\",", escape(&identity.twofa));
         json += &format!("\"uid\":\"{}\",", escape(uid));
         json += &format!("\"status\":\"{}\",", escape(status));
@@ -317,7 +317,7 @@ impl Engine {
                 };
                 self.host.log(
                     lane,
-                    &format!("inbox {} · {} ready", fresh.email, fresh.provider.name()),
+                    &format!("inbox {} · temp-mail.io ready", fresh.email),
                 );
                 let email = fresh.email.clone();
                 mailbox = Some(fresh);
@@ -345,7 +345,7 @@ impl Engine {
                 self.unregister_lane(lane);
                 continue;
             };
-            let Some(mut mailbox) = mailbox else {
+            let Some(mailbox) = mailbox else {
                 self.fail_lane(lane, "mailbox lost");
                 self.unregister_lane(lane);
                 continue;
@@ -365,7 +365,7 @@ impl Engine {
                 self.host.log(lane, "confirmation page · polling mailbox");
                 let code = poll_code(
                     self.host.as_ref(),
-                    &mut mailbox,
+                    &mailbox,
                     self.otp_seconds.load(Ordering::SeqCst),
                     &self.running,
                     &self.seen_codes,

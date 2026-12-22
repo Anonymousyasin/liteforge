@@ -21,22 +21,12 @@ unchanged: the crate exports the same JNI symbols
 
 ## Mailbox providers
 
-mail.tm regularly purges its public domains, which strands a run that only
-speaks Zeon. Creation now rotates through five providers and falls through
-when one is unhealthy:
-
-1. **mail.tm** – primary, shares the Zeon API.
-2. **temp-mail.io** – anonymous inbox + API token.
-3. **temp-mail.org** – anonymous inbox + JWT (`web2.temp-mail.org`).
-4. **maildrop.cc** – no setup; any local part is a live inbox.
-5. **guerrillamail** – session address + sid token.
-6. **tempmail.plus** – any address plus a PIN that reads need.
-7. **inboxkitten** – catch-all worker, list endpoint only.
-8. **mail.gw** – Zeon peer of mail.tm.
-
-A Zeon host with no public domains or a 429 is put on cooldown (2 min / 60 s)
-so lanes do not stall on it. Each provider has its own read path; the saved
-account JSON records the provider as `mailProvider`.
+temp-mail.io is the only provider. Verified against real Facebook signups
+through Chromium: temp-mail.io domains landed 4/5 accounts, while maildrop.cc,
+temp-mail.org and ethereal.email were silently refused at submit. The engine
+creates an anonymous inbox (`api.internal.temp-mail.io/api/v3/email/new`),
+polls `/messages` with the returned token, and saves `mailProvider` with the
+account. A Zeon host (mail.tm family) is not used at all.
 
 ## Build
 
