@@ -223,7 +223,7 @@ impl Engine {
         json += &format!("\"email\":\"{}\",", escape(&mailbox.email));
         json += &format!("\"password\":\"{}\",", escape(&identity.password));
         json += &format!("\"mailPassword\":\"{}\",", escape(&mailbox.password));
-        json += "\"mailProvider\":\"temp-mail.io\",";
+        json += "\"mailProvider\":\"grabmail.io\",";
         json += &format!("\"twofa\":\"{}\",", escape(&identity.twofa));
         json += &format!("\"uid\":\"{}\",", escape(uid));
         json += &format!("\"status\":\"{}\",", escape(status));
@@ -317,7 +317,7 @@ impl Engine {
                 };
                 self.host.log(
                     lane,
-                    &format!("inbox {} · temp-mail.io ready", fresh.email),
+                    &format!("inbox {} · grabmail.io ready", fresh.email),
                 );
                 let email = fresh.email.clone();
                 mailbox = Some(fresh);

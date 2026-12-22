@@ -21,12 +21,16 @@ unchanged: the crate exports the same JNI symbols
 
 ## Mailbox providers
 
-temp-mail.io is the only provider. Verified against real Facebook signups
-through Chromium: temp-mail.io domains landed 4/5 accounts, while maildrop.cc,
-temp-mail.org and ethereal.email were silently refused at submit. The engine
-creates an anonymous inbox (`api.internal.temp-mail.io/api/v3/email/new`),
-polls `/messages` with the returned token, and saves `mailProvider` with the
-account. A Zeon host (mail.tm family) is not used at all.
+grabmail.io is the only provider. Verified against real Facebook signups through
+Chromium with the same harness: grabmail direct addresses landed 10/10
+(mixozia.com 5, linqmail.com 4, grabmail.io 1), temp-mail.io landed 6/10 in the
+matching 10-account run, and the per-address `@uvorion.com` alias was refused 0/1.
+The engine picks a random 12-character login on one of the three public domains
+(`mixozia.com`, `linqmail.com`, `grabmail.io`) — no signup or key, an address is
+live on first delivery — then polls `GET https://grabmail.io/api/v1/mailbox` and
+reads each new message via `/api/v1/message/{id}`. Reads are paced at 1100 ms
+globally to stay under grabmail's 60/min per-IP and 1/s per-address limits, and
+`mailProvider` is saved as `grabmail.io`. No other mail provider is used.
 
 ## Build
 

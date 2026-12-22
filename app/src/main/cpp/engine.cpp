@@ -86,8 +86,7 @@ struct Identity {
 struct Mailbox {
     std::string email;
     std::string password;
-    std::string token;            // temp-mail.io API token
-    std::set<std::string> checked; // message ids already parsed
+    std::set<std::string> checked; // grabmail message ids already read
 };
 
 const char* FIRST_F[] = {
@@ -186,16 +185,6 @@ std::string jsonEscape(const std::string& value) {
         }
     }
     return out;
-}
-
-std::string jsonValue(const std::string& json, const std::string& key) {
-    std::string needle = "\"" + key + "\":\"";
-    size_t start = json.find(needle);
-    if (start == std::string::npos) return "";
-    start += needle.size();
-    size_t end = json.find('"', start);
-    if (end == std::string::npos) return "";
-    return json.substr(start, end - start);
 }
 
 int rnd(int limit) {
@@ -411,37 +400,6 @@ void unregisterLane(int lane) {
 }
 
 
-std::mutex g_mailGateMutex;
-std::condition_variable g_mailGateCv;
-int g_mailActive = 0;
-const int MAIL_PARALLEL = 4;
-
-// Caps concurrent mailbox creations so lanes actually overlap without
-// tripping temp-mail.io's per-IP rate limit into a storm.
-struct MailSlot {
-    bool ok = false;
-
-    MailSlot() {
-        std::unique_lock<std::mutex> lock(g_mailGateMutex);
-        while (g_mailActive >= MAIL_PARALLEL) {
-            if (!g_running.load()) return;
-            g_mailGateCv.wait_for(lock, std::chrono::milliseconds(250));
-        }
-        g_mailActive++;
-        ok = true;
-    }
-
-    ~MailSlot() {
-        if (!ok) return;
-        {
-            std::lock_guard<std::mutex> lock(g_mailGateMutex);
-            g_mailActive--;
-        }
-        g_mailGateCv.notify_one();
-    }
-};
-
-
 int httpStatus(const std::string& response) {
     size_t split = response.find('\n');
     return split == std::string::npos ? 0 : std::atoi(response.substr(0, split).c_str());
@@ -452,35 +410,75 @@ std::string httpBody(const std::string& response) {
     return split == std::string::npos ? "" : response.substr(split + 1);
 }
 
-// mail.tm / mail.gw share the Zeon API. A host that reports no public domains
-// (mail.tm regularly purges them) or rate-limits us is skipped for a while so
-// lanes fall through to the next provider instead of stalling on it.
+// grabmail publishes three public domains and needs no signup: an address is
+// live as soon as mail reaches it. Measured on real Facebook signups with the
+// same Chromium flow: grabmail direct 10/10 (mixozia 5, linqmail 4,
+// grabmail.io 1) against temp-mail.io 6/10; the per-address @uvorion.com
+// alias was refused 0/1. Creation is therefore purely local, and the API is
+// only read.
+const char* const GRABMAIL_DOMAINS[] = {"mixozia.com", "linqmail.com", "grabmail.io"};
+const char* const GRABMAIL_LOGIN_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
 
-// temp-mail.io is the only provider: its domains are the ones Facebook
-// accepts. api.internal.temp-mail.io hands out an anonymous inbox + token.
-bool createMailbox(Mailbox& mailbox) {
-    MailSlot slot;
-    if (!slot.ok) return false;
-    for (int round = 0; round < 3 && g_running.load(); round++) {
-        std::string created = callHttp("POST",
-                "https://api.internal.temp-mail.io/api/v3/email/new",
-                "{\"min_name_length\":10,\"max_name_length\":10}", "");
-        int code = httpStatus(created);
-        if (code == 200 || code == 201) {
-            std::string body = httpBody(created);
-            mailbox.email = jsonValue(body, "email");
-            mailbox.token = jsonValue(body, "token");
-            mailbox.password = randomPassword(16);
-            if (!mailbox.email.empty()) {
-                LOGI("mailbox %s via temp-mail.io", mailbox.email.c_str());
-                sleepInterruptible(150 + rnd(150));
-                return true;
-            }
-        }
-        LOGI("temp-mail.io create -> %d", code);
-        sleepInterruptible(900 + round * 700 + rnd(500));
+std::mutex g_grabPaceMutex;
+std::chrono::steady_clock::time_point g_grabNext{};
+
+// grabmail allows 60 reads/min per IP and 1/s per address. Serialising every
+// read at 1100 ms keeps concurrent lanes under both caps without a 429.
+std::string grabmailGet(const std::string& url) {
+    std::lock_guard<std::mutex> lock(g_grabPaceMutex);
+    auto now = std::chrono::steady_clock::now();
+    if (g_grabNext > now) {
+        auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(g_grabNext - now).count();
+        if (wait > 0) sleepInterruptible(static_cast<int>(wait));
     }
-    return false;
+    if (!g_running.load()) return "";
+    std::string response = callHttp("GET", url, "", "");
+    g_grabNext = std::chrono::steady_clock::now() + std::chrono::milliseconds(1100);
+    return response;
+}
+
+std::string encodeQuery(const std::string& value) {
+    static const char* HEX = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(value.size() + 8);
+    for (unsigned char c : value) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+            out += static_cast<char>(c);
+        } else {
+            out += '%';
+            out += HEX[c >> 4];
+            out += HEX[c & 15];
+        }
+    }
+    return out;
+}
+
+std::vector<std::string> messageIds(const std::string& json) {
+    std::vector<std::string> ids;
+    const std::string needle = "\"id\":\"";
+    size_t pos = 0;
+    while ((pos = json.find(needle, pos)) != std::string::npos) {
+        size_t start = pos + needle.size();
+        size_t end = json.find('"', start);
+        if (end == std::string::npos) break;
+        ids.push_back(json.substr(start, end - start));
+        pos = end + 1;
+    }
+    return ids;
+}
+
+bool createMailbox(Mailbox& mailbox) {
+    size_t count = sizeof(GRABMAIL_DOMAINS) / sizeof(GRABMAIL_DOMAINS[0]);
+    std::string login;
+    login.reserve(12);
+    for (int i = 0; i < 12; i++) {
+        login += GRABMAIL_LOGIN_CHARS[rnd(static_cast<int>(std::strlen(GRABMAIL_LOGIN_CHARS)))];
+    }
+    mailbox.email = login + "@" + GRABMAIL_DOMAINS[rnd(static_cast<int>(count))];
+    mailbox.password = randomPassword(16);
+    mailbox.checked.clear();
+    LOGI("mailbox %s via grabmail.io", mailbox.email.c_str());
+    return true;
 }
 
 
@@ -680,31 +678,37 @@ std::string extractCodeLoose(const std::string& raw) {
 
 std::string pollCode(Mailbox& mailbox, int timeoutSeconds) {
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
-    int waitMs = 250;
+    std::string encoded = encodeQuery(mailbox.email);
+    int waitMs = 900;
     while (g_running.load() && std::chrono::steady_clock::now() < deadline) {
-        std::string response = callHttp("GET",
-                "https://api.internal.temp-mail.io/api/v3/email/" + mailbox.email + "/messages",
-                "", "");
-        if (httpStatus(response) == 200) {
-            std::string code = extractCodeLoose(httpBody(response));
-            if (!code.empty()) {
+        std::string list = grabmailGet(
+                "https://grabmail.io/api/v1/mailbox?address=" + encoded);
+        if (httpStatus(list) == 200) {
+            for (const std::string& id : messageIds(httpBody(list))) {
+                if (mailbox.checked.count(id) != 0) continue;
+                std::string detail = grabmailGet(
+                        "https://grabmail.io/api/v1/message/" + encodeQuery(id)
+                        + "?mailbox=" + encoded);
+                if (httpStatus(detail) != 200) continue;
+                mailbox.checked.insert(id);
+                std::string code = extractCodeLoose(httpBody(detail));
+                if (code.empty()) continue;
                 bool fresh = false;
                 {
                     std::lock_guard<std::mutex> lock(g_codesMutex);
                     fresh = g_seenCodes.insert(code).second;
                 }
                 if (fresh) {
-                    LOGI("otp %s via temp-mail.io", code.c_str());
+                    LOGI("otp %s via grabmail.io", code.c_str());
                     return code;
                 }
             }
         }
         sleepInterruptible(waitMs);
-        if (waitMs < 700) waitMs += 150;
+        if (waitMs < 1100) waitMs += 50;
     }
     return "";
 }
-
 bool waitEvent(int lane, const std::vector<int>& wanted, int timeoutMillis,
                int* outType, std::string* outData) {
     auto state = laneState(lane);
@@ -753,7 +757,7 @@ void recordAccount(int lane, const Identity& identity, const Mailbox& mailbox,
     json += "\"email\":\"" + jsonEscape(mailbox.email) + "\",";
     json += "\"password\":\"" + jsonEscape(identity.password) + "\",";
     json += "\"mailPassword\":\"" + jsonEscape(mailbox.password) + "\",";
-    json += "\"mailProvider\":\"temp-mail.io\",";
+    json += "\"mailProvider\":\"grabmail.io\",";
     json += "\"twofa\":\"" + jsonEscape(identity.twofa) + "\",";
     json += "\"uid\":\"" + jsonEscape(uid) + "\",";
     json += "\"status\":\"" + jsonEscape(status) + "\",";
@@ -815,7 +819,7 @@ void workerLoop(int index) {
                 mailGaveUp = true;
                 break;
             }
-            callLog(lane, "inbox " + mailbox.email + " · temp-mail.io ready");
+            callLog(lane, "inbox " + mailbox.email + " · grabmail.io ready");
 
             callStage(lane, spawnTry == 1 ? "opening" : "reopening");
             callSpawn(lane, identity, mailbox.email);

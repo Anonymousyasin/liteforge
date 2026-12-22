@@ -1,24 +1,26 @@
 //! Disposable mailboxes and OTP polling.
 //!
-//! temp-mail.io is the only provider: verified against real Facebook signups,
-//! its domains are the ones that get accounts created (4/5 landed, while
-//! maildrop, temp-mail.org and ethereal were refused). api.internal.temp-mail.io
-//! hands out an anonymous inbox plus its token.
+//! grabmail.io is the only provider: verified against real Facebook signups
+//! through Chromium, its public domains landed 10/10 (mixozia 5, linqmail 4,
+//! grabmail.io 1) while temp-mail.io landed 6/10 in the same harness and the
+//! per-address @uvorion.com alias was refused 0/1. No signup or key is needed:
+//! any address on the public domains is live as soon as mail reaches it, so
+//! creation is local and the API is only read.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::host::{split_response, Host};
-use crate::json::value;
-use crate::rng::{below, password};
+use crate::rng::{login, password, pick};
 use crate::text::extract_code_loose;
+
+const GRABMAIL_DOMAINS: [&str; 3] = ["mixozia.com", "linqmail.com", "grabmail.io"];
 
 pub struct Mailbox {
     pub email: String,
     pub password: String,
-    pub token: String,
 }
 
 impl Mailbox {
@@ -26,7 +28,6 @@ impl Mailbox {
         Mailbox {
             email: String::new(),
             password: String::new(),
-            token: String::new(),
         }
     }
 }
@@ -47,68 +48,63 @@ pub fn sleep_interruptible(millis: u64, running: &AtomicBool) {
     }
 }
 
-const MAIL_PARALLEL: i32 = 4;
-static MAIL_ACTIVE: Mutex<i32> = Mutex::new(0);
-static MAIL_CV: Condvar = Condvar::new();
+static GRAB_NEXT: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// Caps concurrent mailbox creations so lanes overlap without a request storm.
-struct MailSlot;
-
-impl MailSlot {
-    fn acquire(running: &AtomicBool) -> Option<MailSlot> {
-        let mut active = MAIL_ACTIVE.lock().unwrap();
-        while *active >= MAIL_PARALLEL {
-            if !running.load(Ordering::SeqCst) {
-                return None;
-            }
-            let (guard, _) = MAIL_CV
-                .wait_timeout(active, Duration::from_millis(250))
-                .unwrap();
-            active = guard;
+/// grabmail allows 60 reads/min per IP and 1/s per address. Serialising every
+/// read at 1100 ms keeps concurrent lanes under both caps without a 429.
+fn grab_get(host: &dyn Host, url: &str, running: &AtomicBool) -> String {
+    let mut next = GRAB_NEXT.lock().unwrap();
+    if let Some(t) = *next {
+        let now = Instant::now();
+        if t > now {
+            sleep_interruptible((t - now).as_millis() as u64, running);
         }
-        *active += 1;
-        Some(MailSlot)
     }
+    if !running.load(Ordering::SeqCst) {
+        return String::new();
+    }
+    let response = host.http("GET", url, "", "");
+    *next = Some(Instant::now() + Duration::from_millis(1100));
+    response
 }
 
-impl Drop for MailSlot {
-    fn drop(&mut self) {
-        *MAIL_ACTIVE.lock().unwrap() -= 1;
-        MAIL_CV.notify_one();
+fn encode_query(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 8);
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{:02X}", byte));
+        }
     }
+    out
+}
+
+fn message_ids(json: &str) -> Vec<String> {
+    let needle = "\"id\":\"";
+    let mut ids = Vec::new();
+    let mut rest = json;
+    while let Some(pos) = rest.find(needle) {
+        let after = &rest[pos + needle.len()..];
+        let Some(end) = after.find('"') else { break };
+        ids.push(after[..end].to_string());
+        rest = &after[end + 1..];
+    }
+    ids
 }
 
 pub fn create_mailbox(host: &dyn Host, running: &AtomicBool) -> Option<Mailbox> {
-    let _slot = MailSlot::acquire(running)?;
-    for round in 0..3u64 {
-        if !running.load(Ordering::SeqCst) {
-            return None;
-        }
-        let response = host.http(
-            "POST",
-            "https://api.internal.temp-mail.io/api/v3/email/new",
-            "{\"min_name_length\":10,\"max_name_length\":10}",
-            "",
-        );
-        let (code, body) = split_response(&response);
-        if code == 200 || code == 201 {
-            let mut mailbox = Mailbox::new();
-            mailbox.email = value(body, "email");
-            mailbox.token = value(body, "token");
-            mailbox.password = password(16);
-            if !mailbox.email.is_empty() {
-                host.log(0, &format!("mailbox {} via temp-mail.io", mailbox.email));
-                sleep_interruptible(150 + below(150) as u64, running);
-                return Some(mailbox);
-            }
-        }
-        host.log(0, &format!("temp-mail.io create -> {}", code));
-        sleep_interruptible(900 + round * 700 + below(500) as u64, running);
+    if !running.load(Ordering::SeqCst) {
+        return None;
     }
-    None
+    let mut mailbox = Mailbox::new();
+    mailbox.email = format!("{}@{}", login(12), pick(&GRABMAIL_DOMAINS));
+    mailbox.password = password(16);
+    host.log(0, &format!("mailbox {} via grabmail.io", mailbox.email));
+    Some(mailbox)
 }
 
-/// Polls the temp-mail.io inbox until a fresh code appears or time runs out.
+/// Polls the grabmail.io inbox until a fresh code appears or time runs out.
 pub fn poll_code(
     host: &dyn Host,
     mailbox: &Mailbox,
@@ -117,31 +113,52 @@ pub fn poll_code(
     seen: &Mutex<HashSet<String>>,
 ) -> String {
     let deadline = now_ms() + (timeout_seconds.max(0) as u64) * 1000;
-    let mut wait_ms = 250u64;
+    let mut wait_ms = 900u64;
+    let mut checked: HashSet<String> = HashSet::new();
+    let encoded = encode_query(&mailbox.email);
     while running.load(Ordering::SeqCst) && now_ms() < deadline {
-        let response = host.http(
-            "GET",
+        let response = grab_get(
+            host,
             &format!(
-                "https://api.internal.temp-mail.io/api/v3/email/{}/messages",
-                mailbox.email
+                "https://grabmail.io/api/v1/mailbox?address={}",
+                encoded
             ),
-            "",
-            "",
+            running,
         );
         let (status, body) = split_response(&response);
         if status == 200 {
-            let code = extract_code_loose(body);
-            if !code.is_empty() {
+            for id in message_ids(body) {
+                if checked.contains(&id) {
+                    continue;
+                }
+                let detail = grab_get(
+                    host,
+                    &format!(
+                        "https://grabmail.io/api/v1/message/{}?mailbox={}",
+                        encode_query(&id),
+                        encoded
+                    ),
+                    running,
+                );
+                let (detail_status, detail_body) = split_response(&detail);
+                if detail_status != 200 {
+                    continue;
+                }
+                checked.insert(id);
+                let code = extract_code_loose(detail_body);
+                if code.is_empty() {
+                    continue;
+                }
                 let fresh = seen.lock().unwrap().insert(code.clone());
                 if fresh {
-                    host.log(0, &format!("otp {} via temp-mail.io", code));
+                    host.log(0, &format!("otp {} via grabmail.io", code));
                     return code;
                 }
             }
         }
         sleep_interruptible(wait_ms, running);
-        if wait_ms < 700 {
-            wait_ms += 150;
+        if wait_ms < 1100 {
+            wait_ms += 50;
         }
     }
     String::new()
@@ -193,38 +210,57 @@ mod tests {
     }
 
     #[test]
-    fn creation_parses_email_and_token() {
-        let host = FakeHost::new(vec![(
-            "200",
-            r#"{"email":"abc@temp.test","token":"secret"}"#,
-        )]);
+    fn creation_builds_public_grabmail_address() {
+        let host = FakeHost::new(vec![]);
         let running = AtomicBool::new(true);
         let mailbox = create_mailbox(&host, &running).unwrap();
-        assert_eq!(mailbox.email, "abc@temp.test");
-        assert_eq!(mailbox.token, "secret");
+        let (local, domain) = mailbox.email.split_once('@').unwrap();
+        assert_eq!(local.len(), 12);
+        assert!(local.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+        assert!(GRABMAIL_DOMAINS.contains(&domain));
+        assert!(!mailbox.password.is_empty());
     }
 
     #[test]
-    fn creation_fails_cleanly_on_http_error() {
-        let host = FakeHost::new(vec![("403", "blocked"), ("403", "blocked"), ("403", "blocked")]);
-        let running = AtomicBool::new(true);
+    fn creation_stops_when_not_running() {
+        let host = FakeHost::new(vec![]);
+        let running = AtomicBool::new(false);
         assert!(create_mailbox(&host, &running).is_none());
     }
 
     #[test]
+    fn query_encoding_escapes_at_sign() {
+        assert_eq!(
+            encode_query("abc123@mixozia.com"),
+            "abc123%40mixozia.com"
+        );
+    }
+
+    #[test]
+    fn message_ids_reads_list_payload() {
+        let body = r#"{"address":"abc@mixozia.com","count":2,"next":null,"messages":[{"id":"m1","subject":"one"},{"id":"m2","subject":"two"}]}"#;
+        assert_eq!(message_ids(body), vec!["m1".to_string(), "m2".to_string()]);
+    }
+
+    #[test]
     fn poll_reads_code_from_message_payload() {
-        let host = FakeHost::new(vec![(
-            "200",
-            r#"[{"id":"m1","subject":"Confirm your account","text":"Your confirmation code is 246810"}]"#,
-        )]);
+        let host = FakeHost::new(vec![
+            (
+                "200",
+                r#"{"address":"abc@mixozia.com","alias":"x@uvorion.com","count":1,"next":null,"messages":[{"id":"m1","from":"noreply@facebookmail.com","subject":"Confirm your account","date":"2026-12-22T00:00:00Z","seen":false,"attachments":0}]}"#,
+            ),
+            (
+                "200",
+                r#"{"id":"m1","from":"noreply@facebookmail.com","to":"abc@mixozia.com","subject":"Confirm your account","date":"2026-12-22T00:00:00Z","text":"Your confirmation code is 246810.","html":null,"attachments":[]}"#,
+            ),
+        ]);
         let mailbox = Mailbox {
-            email: "abc@temp.test".into(),
+            email: "abc@mixozia.com".into(),
             password: "pw".into(),
-            token: "tok".into(),
         };
         let seen = Mutex::new(HashSet::new());
         let running = AtomicBool::new(true);
-        let code = poll_code(&host, &mailbox, 2, &running, &seen);
+        let code = poll_code(&host, &mailbox, 3, &running, &seen);
         assert_eq!(code, "246810");
     }
 }
