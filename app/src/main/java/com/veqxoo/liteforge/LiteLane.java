@@ -1196,7 +1196,7 @@ public final class LiteLane {
         resendAt = confirmAt + 18000L;
         resendCount = 0;
         stage("confirm page");
-        NativeEngine.laneEvent(lane, EV_CONFIRM, "");
+        NativeEngine.laneEvent(lane, EV_CONFIRM, readUid() + "|" + readCookies());
         log(EngineBridge.phoneMode()
                 ? "confirmation page reached · number cannot receive otp"
                 : "confirmation page reached · waiting for otp");

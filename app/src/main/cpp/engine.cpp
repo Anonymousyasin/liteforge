@@ -1107,19 +1107,16 @@ void workerLoop(int index) {
         if (phoneConfirm) {
             // In phone mode, reaching the confirmation page means the session
             // landed (phone numbers cannot receive OTP). Record the account
-            // if we have a uid, otherwise mark the number as failed for retry.
-            // Do not fall through to the regular hasNumber handling below.
+            // with the uid/cookies received from Java, skip retry.
             size_t split = data.find('|');
             std::string uid = split == std::string::npos ? data : data.substr(0, split);
+            std::string cookies = split == std::string::npos ? "" : data.substr(split + 1);
             if (!uid.empty() && hasNumber) {
                 recordAccount(lane, identity, allocated.number, "", "phone",
-                              allocated.number, uid, "created",
-                              split == std::string::npos ? "" : data.substr(split + 1));
-            } else if (hasNumber) {
-                recordNumber(allocated.number, "", identity.password, "failed");
+                              allocated.number, uid, "created", cookies);
             }
-            // Landed on confirmation page in phone mode — account is created,
-            // lane completes successfully (no OTP needed for phone numbers).
+            // Phone numbers land on confirmation page without OTP — account is
+            // created, lane completes successfully. Do not fail/retry.
             callStopLane(lane);
             unregisterLane(lane);
             sleepInterruptible(350);
