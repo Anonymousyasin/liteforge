@@ -601,6 +601,7 @@ public final class MainActivity extends Activity implements LaneManager.Listener
     private View buildAccountRow(JSONObject account) {
         String email = account.optString("email", "");
         if (email.isEmpty()) email = account.optString("number", "");
+        final String rowEmail = email;
         String password = account.optString("password", "");
         String uid = account.optString("uid", "");
         String status = account.optString("status", "created");
@@ -610,9 +611,9 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setPadding(0, dp(11), 0, dp(11));
         wrap.setClickable(true);
-        wrap.setOnClickListener(v -> copyToClipboard(email + ":" + password, "account copied"));
+        wrap.setOnClickListener(v -> copyToClipboard(rowEmail + ":" + password, "account copied"));
         wrap.setOnLongClickListener(v -> {
-            copyToClipboard(cookie.isEmpty() ? email + ":" + password : cookie, "cookies copied");
+            copyToClipboard(cookie.isEmpty() ? rowEmail + ":" + password : cookie, "cookies copied");
             return true;
         });
 
