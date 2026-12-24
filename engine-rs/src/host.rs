@@ -15,6 +15,18 @@ pub trait Host: Send + Sync {
     fn account(&self, json: &str);
     fn finished(&self);
     fn save_lane(&self, lane: i32);
+
+    /// When true the engine allocates generated phone numbers instead of
+    /// creating grabmail.io inboxes. Android reads the UI preference; tests
+    /// default to the existing email flow.
+    fn phone_mode(&self) -> bool {
+        false
+    }
+
+    /// JSONL file used to persist generated-number attempts.
+    fn number_state_path(&self) -> String {
+        String::new()
+    }
 }
 
 /// Splits the "status\nbody" convention the bridge returns.

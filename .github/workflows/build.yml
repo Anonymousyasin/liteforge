@@ -3,13 +3,37 @@ name: Build FB Infinity APK
 on:
   push:
     branches: [ "main", "master" ]
+  pull_request:
+    branches: [ "main", "master" ]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
+  number-data:
+    runs-on: ubuntu-latest
+    env:
+      LIBPHONENUMBER_COMMIT: 9c0e0539bbf0d8e698305a98cc3fe40ea597b8c9
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Regenerate and verify committed number tables
+        run: |
+          curl -fsSL \
+            "https://raw.githubusercontent.com/google/libphonenumber/${LIBPHONENUMBER_COMMIT}/resources/PhoneNumberMetadata.xml" \
+            -o "$RUNNER_TEMP/PhoneNumberMetadata.xml"
+          python3 tools/gen_number_data.py "$RUNNER_TEMP/PhoneNumberMetadata.xml"
+          git diff --exit-code -- engine-rs/src/number_data.rs app/src/main/cpp/number_data.h
+
   build:
+    needs: number-data
     runs-on: ubuntu-latest
 
     steps:
@@ -53,6 +77,7 @@ jobs:
           path: out/FBInfinity-1.4.0.apk
 
       - name: Publish release
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest

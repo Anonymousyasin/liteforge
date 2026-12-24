@@ -96,6 +96,12 @@ public final class LaneManager implements LiteLane.Listener {
         prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         multiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE);
         running = false;
+        EngineBridge.configureNumbers(prefs.getBoolean("phoneMode", false), numberStatePath());
+    }
+
+    private String numberStatePath() {
+        if (app == null) return "";
+        return new java.io.File(app.getFilesDir(), "number_pool.jsonl").getAbsolutePath();
     }
 
     public void addListener(Listener listener) {
@@ -133,6 +139,8 @@ public final class LaneManager implements LiteLane.Listener {
         this.target = safeTarget;
         this.otp = safeOtp;
         this.password = password == null ? "" : password;
+        boolean phoneMode = prefs.getBoolean("phoneMode", false);
+        EngineBridge.configureNumbers(phoneMode, phoneMode ? numberStatePath() : "");
 
         stopAllLanes();
         emails.clear();
@@ -158,7 +166,8 @@ public final class LaneManager implements LiteLane.Listener {
                 .putString("runPassword", this.password)
                 .apply();
         logLine(0, "run started · " + safeWorkers + " lane" + (safeWorkers == 1 ? "" : "s")
-                + " · target " + safeTarget + " · otp " + safeOtp
+                + " · target " + safeTarget + " · " + (phoneMode ? "numbers" : "mailbox")
+                + " · otp " + safeOtp
                 + "s · password " + (this.password.isEmpty() ? "random" : "custom"));
         if (!multiProfile && safeWorkers > 1) {
             logLine(0, "shared WebView profile · lanes run one at a time");

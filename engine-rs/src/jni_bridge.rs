@@ -66,6 +66,37 @@ impl AndroidHost {
         outcome.unwrap_or_else(|| "0\njvm missing".to_string())
     }
 
+    fn call_static_bool(&self, name: &str, sig: &str) -> bool {
+        self.with_env(|env| match env.call_static_method(&self.bridge, name, sig, &[]) {
+            Ok(JValueOwned::Bool(value)) => value != 0,
+            Ok(_) => false,
+            Err(_) => {
+                let _ = env.exception_clear();
+                false
+            }
+        })
+        .unwrap_or(false)
+    }
+
+    fn call_static_string(&self, name: &str, sig: &str) -> String {
+        self.with_env(|env| match env.call_static_method(&self.bridge, name, sig, &[]) {
+            Ok(JValueOwned::Object(obj)) => {
+                let text: JString = obj.into();
+                let result = match env.get_string(&text) {
+                    Ok(value) => value.into(),
+                    Err(_) => String::new(),
+                };
+                result
+            }
+            Ok(_) => String::new(),
+            Err(_) => {
+                let _ = env.exception_clear();
+                String::new()
+            }
+        })
+        .unwrap_or_default()
+    }
+
     /// Calls a static void method with an optional leading lane int and string args.
     fn call_void(&self, name: &str, sig: &str, lane: Option<i32>, strings: &[&str]) {
         self.with_env(|env| {
@@ -142,6 +173,14 @@ impl Host for AndroidHost {
 
     fn save_lane(&self, lane: i32) {
         self.call_void("saveLane", "(I)V", Some(lane), &[]);
+    }
+
+    fn phone_mode(&self) -> bool {
+        self.call_static_bool("phoneMode", "()Z")
+    }
+
+    fn number_state_path(&self) -> String {
+        self.call_static_string("numberStatePath", "()Ljava/lang/String;")
     }
 }
 

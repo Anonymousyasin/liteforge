@@ -12,5 +12,7 @@ pub mod identity;
 pub mod jni_bridge;
 pub mod json;
 pub mod mailbox;
+pub mod number_data;
+pub mod number_pool;
 pub mod rng;
 pub mod text;

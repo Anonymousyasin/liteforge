@@ -12,6 +12,7 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -20,6 +21,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "number_data.h"
 
 #define TAG "FBInfinity"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -38,6 +41,8 @@ jmethodID g_stage = nullptr;
 jmethodID g_account = nullptr;
 jmethodID g_finished = nullptr;
 jmethodID g_saveLane = nullptr;
+jmethodID g_phoneModeId = nullptr;
+jmethodID g_numberPathId = nullptr;
 
 std::atomic<bool> g_running{false};
 std::atomic<int> g_activeWorkers{0};
@@ -51,6 +56,22 @@ int g_workers = 1;
 int g_target = 10;
 int g_otpSeconds = 240;
 std::string g_fixedPassword;
+std::atomic<bool> g_phoneMode{false};
+
+struct NumberAllocation {
+    std::string number;
+    std::string iso;
+    std::string country;
+    bool retry = false;
+};
+
+struct NumberPoolState {
+    std::string path;
+    std::map<std::string, std::string> uids;
+    std::vector<std::string> order;
+    std::deque<std::string> pending;
+    std::set<std::string> allocated;
+};
 
 struct LaneEvent {
     int type;
@@ -71,6 +92,9 @@ std::set<std::string> g_seenCodes;
 
 std::mutex g_rngMutex;
 std::mt19937 g_rng(std::random_device{}());
+
+std::mutex g_numberMutex;
+NumberPoolState g_numberPool;
 
 struct Identity {
     std::string first;
@@ -382,6 +406,35 @@ void callSaveLane(int lane) {
     if (guard.env->ExceptionCheck()) guard.env->ExceptionClear();
 }
 
+bool readPhoneModeFromJava() {
+    if (g_bridge == nullptr || g_phoneModeId == nullptr) return false;
+    EnvGuard guard;
+    if (!guard.ok()) return false;
+    jboolean value = guard.env->CallStaticBooleanMethod(g_bridge, g_phoneModeId);
+    if (guard.env->ExceptionCheck()) {
+        guard.env->ExceptionClear();
+        return false;
+    }
+    return value == JNI_TRUE;
+}
+
+std::string readNumberStatePathFromJava() {
+    if (g_bridge == nullptr || g_numberPathId == nullptr) return "";
+    EnvGuard guard;
+    if (!guard.ok()) return "";
+    auto result = static_cast<jstring>(guard.env->CallStaticObjectMethod(g_bridge, g_numberPathId));
+    std::string out;
+    if (result != nullptr) {
+        out = fromJava(guard.env, result);
+        guard.env->DeleteLocalRef(result);
+    }
+    if (guard.env->ExceptionCheck()) {
+        guard.env->ExceptionClear();
+        return "";
+    }
+    return out;
+}
+
 std::shared_ptr<LaneState> laneState(int lane) {
     std::lock_guard<std::mutex> lock(g_lanesMutex);
     auto it = g_lanes.find(lane);
@@ -533,6 +586,181 @@ std::string jsonUnescape(const std::string& raw) {
     return out;
 }
 
+// ---- generated phone number pool ------------------------------------------
+
+std::string generateNationalRange(const std::string& pattern, size_t begin, size_t end) {
+    std::vector<std::pair<size_t, size_t>> branches;
+    int depth = 0;
+    size_t start = begin;
+    for (size_t i = begin; i < end; ++i) {
+        char c = pattern[i];
+        if (c == '(') {
+            depth++;
+        } else if (c == ')') {
+            depth--;
+        } else if (c == '|' && depth == 0) {
+            branches.push_back({start, i});
+            start = i + 1;
+        }
+    }
+    branches.push_back({start, end});
+    auto chosen = branches[rnd(static_cast<int>(branches.size()))];
+    std::string out;
+    size_t branchEnd = chosen.second;
+    size_t i = chosen.first;
+    while (i < branchEnd) {
+        char c = pattern[i];
+        if (c == '(') {
+            int nested = 1;
+            size_t j = i + 1;
+            while (j < branchEnd) {
+                if (pattern[j] == '(') {
+                    nested++;
+                } else if (pattern[j] == ')') {
+                    nested--;
+                    if (nested == 0) break;
+                }
+                j++;
+            }
+            out += generateNationalRange(pattern, i + 1, j);
+            i = j + 1;
+        } else if (c == '.') {
+            out += static_cast<char>('0' + rnd(10));
+            i++;
+        } else if (c == '[') {
+            size_t close = pattern.find(']', i);
+            if (close == std::string::npos || close >= branchEnd) close = branchEnd;
+            std::vector<char> choices;
+            size_t k = i + 1;
+            while (k < close) {
+                if (k + 2 < close && pattern[k + 1] == '-') {
+                    for (char d = pattern[k]; d <= pattern[k + 2]; ++d) choices.push_back(d);
+                    k += 3;
+                } else {
+                    choices.push_back(pattern[k]);
+                    k++;
+                }
+            }
+            if (!choices.empty()) out += choices[rnd(static_cast<int>(choices.size()))];
+            i = close + 1;
+        } else {
+            out += c;
+            i++;
+        }
+    }
+    return out;
+}
+
+std::string generateCountryNumber(const NumberCountry& country) {
+    std::string pattern(country.pattern == nullptr ? "" : country.pattern);
+    return std::string("+") + country.dial + generateNationalRange(pattern, 0, pattern.size());
+}
+
+bool jsonStringField(const std::string& line, const char* key, std::string* out) {
+    std::string needle = std::string("\"") + key + "\":\"";
+    size_t pos = line.find(needle);
+    if (pos == std::string::npos) return false;
+    size_t i = pos + needle.size();
+    std::string raw;
+    while (i < line.size()) {
+        char c = line[i];
+        if (c == '\\' && i + 1 < line.size()) {
+            raw += c;
+            raw += line[++i];
+            i++;
+            continue;
+        }
+        if (c == '"') break;
+        raw += c;
+        i++;
+    }
+    *out = jsonUnescape(raw);
+    return true;
+}
+
+void loadNumberPool(const std::string& path) {
+    std::lock_guard<std::mutex> lock(g_numberMutex);
+    g_numberPool = NumberPoolState();
+    g_numberPool.path = path;
+    if (path.empty()) return;
+    std::ifstream in(path);
+    if (!in) return;
+    std::string line;
+    std::set<std::string> seen;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        std::string number;
+        if (!jsonStringField(line, "number", &number) || number.empty()) continue;
+        std::string uid;
+        jsonStringField(line, "uid", &uid);
+        if (seen.insert(number).second) g_numberPool.order.push_back(number);
+        g_numberPool.uids[number] = uid;
+    }
+    for (const std::string& number : g_numberPool.order) {
+        auto it = g_numberPool.uids.find(number);
+        if (it != g_numberPool.uids.end() && it->second.empty()) {
+            g_numberPool.pending.push_back(number);
+        }
+    }
+}
+
+void numberCounts(int& done, int& pending) {
+    std::lock_guard<std::mutex> lock(g_numberMutex);
+    done = 0;
+    pending = 0;
+    for (const auto& entry : g_numberPool.uids) {
+        if (entry.second.empty()) pending++;
+        else done++;
+    }
+}
+
+bool allocateNumber(NumberAllocation& out) {
+    std::lock_guard<std::mutex> lock(g_numberMutex);
+    while (!g_numberPool.pending.empty()) {
+        std::string number = g_numberPool.pending.front();
+        g_numberPool.pending.pop_front();
+        auto it = g_numberPool.uids.find(number);
+        if (it == g_numberPool.uids.end() || !it->second.empty()) continue;
+        if (!g_numberPool.allocated.insert(number).second) continue;
+        out = NumberAllocation();
+        out.number = number;
+        out.retry = true;
+        return true;
+    }
+    for (int attempt = 0; attempt < 4096; ++attempt) {
+        const NumberCountry& country = NUMBER_COUNTRIES[rnd(NUMBER_COUNTRY_COUNT)];
+        std::string number = generateCountryNumber(country);
+        if (g_numberPool.uids.find(number) != g_numberPool.uids.end()) continue;
+        if (!g_numberPool.allocated.insert(number).second) continue;
+        g_numberPool.uids[number] = "";
+        out = NumberAllocation();
+        out.number = number;
+        out.iso = country.iso;
+        out.country = country.name;
+        out.retry = false;
+        return true;
+    }
+    return false;
+}
+
+void recordNumber(const std::string& number, const std::string& uid,
+                  const std::string& password, const std::string& status) {
+    if (number.empty()) return;
+    std::lock_guard<std::mutex> lock(g_numberMutex);
+    g_numberPool.uids[number] = uid;
+    if (g_numberPool.path.empty()) return;
+    std::string line = "{\"number\":\"" + jsonEscape(number)
+            + "\",\"uid\":\"" + jsonEscape(uid)
+            + "\",\"pass\":\"" + jsonEscape(password)
+            + "\",\"status\":\"" + jsonEscape(status)
+            + "\",\"ts\":" + std::to_string(static_cast<long long>(std::time(nullptr))) + "}\n";
+    std::ofstream out(g_numberPool.path, std::ios::app);
+    if (out) {
+        out << line;
+        out.flush();
+    }
+}
 
 std::string htmlToText(const std::string& html) {
     std::string lowerHtml = lower(html);
@@ -747,17 +975,22 @@ void failLane(int lane, const std::string& reason) {
     callStopLane(lane);
 }
 
-void recordAccount(int lane, const Identity& identity, const Mailbox& mailbox,
+void recordAccount(int lane, const Identity& identity,
+                   const std::string& login, const std::string& mailPassword,
+                   const std::string& mailProvider, const std::string& number,
                    const std::string& uid, const std::string& status,
                    const std::string& cookies) {
     g_created.fetch_add(1);
     if (status == "confirmed") g_confirmed.fetch_add(1);
 
     std::string json = "{";
-    json += "\"email\":\"" + jsonEscape(mailbox.email) + "\",";
+    json += "\"email\":\"" + jsonEscape(login) + "\",";
     json += "\"password\":\"" + jsonEscape(identity.password) + "\",";
-    json += "\"mailPassword\":\"" + jsonEscape(mailbox.password) + "\",";
-    json += "\"mailProvider\":\"grabmail.io\",";
+    json += "\"mailPassword\":\"" + jsonEscape(mailPassword) + "\",";
+    json += "\"mailProvider\":\"" + jsonEscape(mailProvider) + "\",";
+    if (!number.empty()) {
+        json += "\"number\":\"" + jsonEscape(number) + "\",";
+    }
     json += "\"twofa\":\"" + jsonEscape(identity.twofa) + "\",";
     json += "\"uid\":\"" + jsonEscape(uid) + "\",";
     json += "\"status\":\"" + jsonEscape(status) + "\",";
@@ -769,8 +1002,11 @@ void recordAccount(int lane, const Identity& identity, const Mailbox& mailbox,
     json += "\"ts\":" + std::to_string(static_cast<long long>(std::time(nullptr)));
     json += "}";
     callAccount(json);
-    callLog(lane, "account " + status + " · " + mailbox.email + " · uid " + uid);
+    callLog(lane, "account " + status + " · " + login + " · uid " + uid);
     callStage(lane, status);
+    if (!number.empty()) {
+        recordNumber(number, uid, identity.password, status);
+    }
 }
 
 void workerLoop(int index) {
@@ -784,15 +1020,35 @@ void workerLoop(int index) {
         int lane = g_laneSeq.fetch_add(1) + 1;
         registerLane(lane);
 
-        callStage(lane, "mailbox");
         callLog(lane, "identity " + identity.first + " " + identity.last
                 + " · " + dobString(identity) + " · " + identity.gender);
+
+        bool phoneMode = g_phoneMode.load();
+        NumberAllocation allocated;
+        bool hasNumber = false;
+        if (phoneMode) {
+            if (!allocateNumber(allocated)) {
+                failLane(lane, "number pool exhausted");
+                unregisterLane(lane);
+                continue;
+            }
+            hasNumber = true;
+            if (allocated.retry) {
+                callLog(lane, "number " + allocated.number + " · retry pending from state");
+            } else {
+                callLog(lane, "number " + allocated.number + " · "
+                        + allocated.country + " (" + allocated.iso + ")");
+            }
+        } else {
+            callStage(lane, "mailbox");
+        }
 
         Mailbox mailbox;
         int type = 0;
         std::string data;
         bool got = false;
         bool mailGaveUp = false;
+        bool phoneConfirm = false;
 
         for (int spawnTry = 1; spawnTry <= 3 && g_running.load() && !got; spawnTry++) {
             if (spawnTry > 1) {
@@ -804,29 +1060,41 @@ void workerLoop(int index) {
                 callLog(lane, "fresh webview · try " + std::to_string(spawnTry));
             }
 
-            // Fresh inbox per try: a rejected signup is usually the email
-            // domain, so reusing the same inbox just repeats the rejection.
-            bool mailOk = false;
-            for (int mailTry = 0; mailTry < 5 && g_running.load() && !mailOk; mailTry++) {
-                mailOk = createMailbox(mailbox);
-                if (!mailOk && g_running.load()) {
-                    callLog(lane, "mailbox busy · retrying");
-                    sleepInterruptible(700 + mailTry * 500 + rnd(400));
+            std::string identifier;
+            if (hasNumber) {
+                identifier = allocated.number;
+            } else {
+                // Fresh inbox per try: a rejected signup is usually the email
+                // domain, so reusing the same inbox just repeats the rejection.
+                bool mailOk = false;
+                for (int mailTry = 0; mailTry < 5 && g_running.load() && !mailOk; mailTry++) {
+                    mailOk = createMailbox(mailbox);
+                    if (!mailOk && g_running.load()) {
+                        callLog(lane, "mailbox busy · retrying");
+                        sleepInterruptible(700 + mailTry * 500 + rnd(400));
+                    }
                 }
+                if (!mailOk) {
+                    failLane(lane, "mailbox create failed");
+                    mailGaveUp = true;
+                    break;
+                }
+                callLog(lane, "inbox " + mailbox.email + " · grabmail.io ready");
+                identifier = mailbox.email;
             }
-            if (!mailOk) {
-                failLane(lane, "mailbox create failed");
-                mailGaveUp = true;
-                break;
-            }
-            callLog(lane, "inbox " + mailbox.email + " · grabmail.io ready");
 
             callStage(lane, spawnTry == 1 ? "opening" : "reopening");
-            callSpawn(lane, identity, mailbox.email);
+            callSpawn(lane, identity, identifier);
             type = 0;
             data.clear();
             got = waitEvent(lane, {3, 4}, 210000, &type, &data);
             if (got && type == 7) got = false;
+            if (phoneMode && got && type == 3) {
+                // Generated numbers cannot receive an OTP; a confirmation page
+                // means the session did not land.
+                phoneConfirm = true;
+                break;
+            }
             if (!got && g_running.load()) {
                 callStopLane(lane);
                 sleepInterruptible(500);
@@ -836,10 +1104,34 @@ void workerLoop(int index) {
             unregisterLane(lane);
             continue;
         }
+        if (phoneConfirm) {
+            if (hasNumber) recordNumber(allocated.number, "", identity.password, "failed");
+            failLane(lane, "phone confirmation required");
+            unregisterLane(lane);
+            continue;
+        }
         if (!got) {
             if (g_running.load()) failLane(lane, "lane timed out");
+            if (hasNumber) recordNumber(allocated.number, "", identity.password, "failed");
             callStopLane(lane);
             unregisterLane(lane);
+            continue;
+        }
+
+        if (hasNumber) {
+            size_t split = data.find('|');
+            std::string uid = split == std::string::npos ? data : data.substr(0, split);
+            std::string cookies = split == std::string::npos ? "" : data.substr(split + 1);
+            if (uid.empty()) {
+                recordNumber(allocated.number, "", identity.password, "failed");
+                failLane(lane, "no uid");
+            } else {
+                recordAccount(lane, identity, allocated.number, "", "phone",
+                              allocated.number, uid, "created", cookies);
+            }
+            callStopLane(lane);
+            unregisterLane(lane);
+            sleepInterruptible(350);
             continue;
         }
 
@@ -869,7 +1161,8 @@ void workerLoop(int index) {
                         std::string suid = split == std::string::npos ? saveData : saveData.substr(0, split);
                         std::string scookies = split == std::string::npos ? "" : saveData.substr(split + 1);
                         if (!suid.empty()) {
-                            recordAccount(lane, identity, mailbox, suid, "unconfirmed", scookies);
+                            recordAccount(lane, identity, mailbox.email, mailbox.password,
+                                          "grabmail.io", "", suid, "unconfirmed", scookies);
                         }
                     }
                 }
@@ -896,7 +1189,8 @@ void workerLoop(int index) {
             status = confirmType == 5 ? "confirmed" : "unconfirmed";
         }
 
-        recordAccount(lane, identity, mailbox, uid, status, cookies);
+        recordAccount(lane, identity, mailbox.email, mailbox.password, "grabmail.io",
+                      "", uid, status, cookies);
         callStopLane(lane);
         unregisterLane(lane);
         sleepInterruptible(350);
@@ -940,6 +1234,8 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
     g_account = env->GetStaticMethodID(g_bridge, "account", "(Ljava/lang/String;)V");
     g_finished = env->GetStaticMethodID(g_bridge, "finished", "()V");
     g_saveLane = env->GetStaticMethodID(g_bridge, "saveLane", "(I)V");
+    g_phoneModeId = env->GetStaticMethodID(g_bridge, "phoneMode", "()Z");
+    g_numberPathId = env->GetStaticMethodID(g_bridge, "numberStatePath", "()Ljava/lang/String;");
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
         LOGI("bridge method lookup failed");
@@ -954,6 +1250,20 @@ Java_com_veqxoo_liteforge_NativeEngine_start(JNIEnv* env, jclass clazz,
     (void) clazz;
     if (g_activeWorkers.load() > 0) return -1;
     g_fixedPassword = fixedPassword == nullptr ? "" : fromJava(env, fixedPassword);
+
+    bool phoneMode = readPhoneModeFromJava();
+    g_phoneMode.store(phoneMode);
+    std::string statePath = phoneMode ? readNumberStatePathFromJava() : "";
+    loadNumberPool(statePath);
+    if (phoneMode) {
+        int done = 0;
+        int pending = 0;
+        numberCounts(done, pending);
+        callLog(0, "number pool · " + std::to_string(NUMBER_COUNTRY_COUNT)
+                + " world formats · " + std::to_string(done) + " landed · "
+                + std::to_string(pending) + " pending retry · "
+                + (statePath.empty() ? "memory" : statePath));
+    }
 
     g_workers = std::max(1, std::min(16, static_cast<int>(workers)));
     g_workers = std::min(g_workers, std::max(1, static_cast<int>(target)));
@@ -1008,7 +1318,14 @@ Java_com_veqxoo_liteforge_NativeEngine_stats(JNIEnv* env, jclass clazz) {
     json += "\"failed\":" + std::to_string(g_failed.load()) + ",";
     json += "\"attempts\":" + std::to_string(g_attempts.load()) + ",";
     json += "\"workers\":" + std::to_string(g_workers) + ",";
-    json += "\"target\":" + std::to_string(g_target);
+    json += "\"target\":" + std::to_string(g_target) + ",";
+    int numberDone = 0;
+    int numberPending = 0;
+    numberCounts(numberDone, numberPending);
+    json += "\"phoneMode\":" + std::to_string(g_phoneMode.load() ? 1 : 0) + ",";
+    json += "\"numberCountries\":" + std::to_string(NUMBER_COUNTRY_COUNT) + ",";
+    json += "\"numberDone\":" + std::to_string(numberDone) + ",";
+    json += "\"numberPending\":" + std::to_string(numberPending);
     json += "}";
     return toJava(env, json);
 }

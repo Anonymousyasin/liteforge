@@ -87,6 +87,8 @@ public final class MainActivity extends Activity implements LaneManager.Listener
     private ViewFlipper flipper;
     private Button startBtn;
     private Button stopBtn;
+    private CheckBox phoneModeCheck;
+    private TextView mailboxStatus;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Map<Integer, LaneRow> laneRows = new LinkedHashMap<>();
@@ -148,6 +150,12 @@ public final class MainActivity extends Activity implements LaneManager.Listener
             manager.clearLog();
         });
         findViewById(R.id.wipeBtn).setOnClickListener(v -> confirmWipe());
+        phoneModeCheck.setChecked(prefs.getBoolean("phoneMode", false));
+        updateMailboxStatus(phoneModeCheck.isChecked());
+        phoneModeCheck.setOnCheckedChangeListener((button, checked) -> {
+            prefs.edit().putBoolean("phoneMode", checked).apply();
+            updateMailboxStatus(checked);
+        });
         CheckBox pfpCheck = findViewById(R.id.pfpCheck);
         pfpCheck.setChecked(prefs.getBoolean("pfp", true));
         pfpCheck.setOnCheckedChangeListener((button, checked) ->
@@ -215,6 +223,13 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         flipper = findViewById(R.id.flipper);
         startBtn = findViewById(R.id.startBtn);
         stopBtn = findViewById(R.id.stopBtn);
+        phoneModeCheck = findViewById(R.id.phoneModeCheck);
+        mailboxStatus = findViewById(R.id.mailboxStatus);
+    }
+
+    private void updateMailboxStatus(boolean phoneMode) {
+        if (mailboxStatus == null) return;
+        mailboxStatus.setText(phoneMode ? "generated numbers · 245 formats" : "grabmail.io");
     }
 
     private void bindTab(int id, int index) {
@@ -279,6 +294,10 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         startBtn.setAlpha(active ? 0.45f : 1f);
         stopBtn.setEnabled(active);
         stopBtn.setAlpha(active ? 1f : 0.45f);
+        if (phoneModeCheck != null) {
+            phoneModeCheck.setEnabled(!active);
+            phoneModeCheck.setAlpha(active ? 0.45f : 1f);
+        }
     }
 
     private void refreshStats() {
@@ -581,6 +600,7 @@ public final class MainActivity extends Activity implements LaneManager.Listener
 
     private View buildAccountRow(JSONObject account) {
         String email = account.optString("email", "");
+        if (email.isEmpty()) email = account.optString("number", "");
         String password = account.optString("password", "");
         String uid = account.optString("uid", "");
         String status = account.optString("status", "created");
@@ -690,7 +710,9 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         }
         StringBuilder out = new StringBuilder();
         for (JSONObject account : snapshot) {
-            out.append(account.optString("email")).append(':')
+            String login = account.optString("email", "");
+            if (login.isEmpty()) login = account.optString("number", "");
+            out.append(login).append(':')
                     .append(account.optString("password")).append(':')
                     .append(account.optString("uid")).append(':')
                     .append(account.optString("status")).append('\n');

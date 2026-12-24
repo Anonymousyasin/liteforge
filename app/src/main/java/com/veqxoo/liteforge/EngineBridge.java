@@ -16,8 +16,26 @@ public final class EngineBridge {
             "Mozilla/5.0 (Linux; Android 13; SM-A536B) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static volatile boolean phoneModeEnabled = false;
+    private static volatile String numberStatePath = "";
 
     private EngineBridge() {}
+
+    /** Called on the Java side before NativeEngine.start; also read by JNI. */
+    public static void configureNumbers(boolean enabled, String statePath) {
+        phoneModeEnabled = enabled;
+        numberStatePath = statePath == null ? "" : statePath;
+    }
+
+    /** JNI callback: generated number mode instead of grabmail inboxes. */
+    public static boolean phoneMode() {
+        return phoneModeEnabled;
+    }
+
+    /** JNI callback: JSONL file holding generated-number attempts and landed uids. */
+    public static String numberStatePath() {
+        return numberStatePath;
+    }
 
     public static String http(String method, String url, String body, String bearer) {
         HttpURLConnection conn = null;

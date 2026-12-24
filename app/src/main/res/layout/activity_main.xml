@@ -893,6 +893,7 @@
                         android:textSize="12sp" />
 
                     <TextView
+                        android:id="@+id/mailboxStatus"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="grabmail.io"
@@ -1065,7 +1066,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:lineSpacingExtra="4dp"
-                    android:text="The C++ core owns identity, mailbox, OTP polling, retries and accounting. The Java layer only renders pages, runs form JS and exposes HTTP."
+                    android:text="The C++ core owns identity, mailbox or number pool, OTP polling, retries and accounting. Number mode generates format-valid mobile numbers for every territory from libphonenumber patterns, keeps state in number_pool.jsonl, skips numbers that landed an account and retries failed numbers."
                     android:textColor="@color/muted"
                     android:textSize="11sp" />
 
@@ -1078,6 +1079,16 @@
                     android:gravity="center"
                     android:letterSpacing="0.10"
                     android:text="WIPE LANE PROFILES"
+                    android:textColor="@color/muted"
+                    android:textSize="10sp" />
+
+                <CheckBox
+                    android:id="@+id/phoneModeCheck"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="10dp"
+                    android:buttonTint="@color/ember"
+                    android:text="USE GENERATED PHONE NUMBERS (245 WORLD FORMATS)"
                     android:textColor="@color/muted"
                     android:textSize="10sp" />
 
