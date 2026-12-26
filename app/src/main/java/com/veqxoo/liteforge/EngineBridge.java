@@ -18,23 +18,35 @@ public final class EngineBridge {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static volatile boolean phoneModeEnabled = false;
     private static volatile String numberStatePath = "";
+    private static volatile String numberListPath = "";
 
     private EngineBridge() {}
 
     /** Called on the Java side before NativeEngine.start; also read by JNI. */
     public static void configureNumbers(boolean enabled, String statePath) {
-        phoneModeEnabled = enabled;
-        numberStatePath = statePath == null ? "" : statePath;
+        configureNumbers(enabled, statePath, "");
     }
 
-    /** JNI callback: generated number mode instead of grabmail inboxes. */
+    /** `listPath` optional: one phone number per line, used instead of generated numbers. */
+    public static void configureNumbers(boolean enabled, String statePath, String listPath) {
+        phoneModeEnabled = enabled;
+        numberStatePath = statePath == null ? "" : statePath;
+        numberListPath = listPath == null ? "" : listPath.trim();
+    }
+
+    /** JNI callback: generated/custom number mode instead of grabmail inboxes. */
     public static boolean phoneMode() {
         return phoneModeEnabled;
     }
 
-    /** JNI callback: JSONL file holding generated-number attempts and landed uids. */
+    /** JNI callback: JSONL file holding number attempts and landed uids. */
     public static String numberStatePath() {
         return numberStatePath;
+    }
+
+    /** JNI callback: optional custom number list file path (one number per line). */
+    public static String numberListPath() {
+        return numberListPath;
     }
 
     public static String http(String method, String url, String body, String bearer) {

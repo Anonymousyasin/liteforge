@@ -182,6 +182,10 @@ impl Host for AndroidHost {
     fn number_state_path(&self) -> String {
         self.call_static_string("numberStatePath", "()Ljava/lang/String;")
     }
+
+    fn number_list_path(&self) -> String {
+        self.call_static_string("numberListPath", "()Ljava/lang/String;")
+    }
 }
 
 #[no_mangle]

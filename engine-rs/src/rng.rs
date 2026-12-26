@@ -39,7 +39,7 @@ pub fn below(limit: u32) -> u32 {
     (next_u64() % limit as u64) as u32
 }
 
-pub fn pick<'a, T>(items: &'a [T]) -> &'a T {
+pub fn pick<T>(items: &[T]) -> &T {
     &items[below(items.len() as u32) as usize]
 }
 

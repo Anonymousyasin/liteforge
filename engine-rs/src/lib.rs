@@ -1,9 +1,9 @@
-//! LiteForge native engine, ported from C++ to Rust.
+//! LiteForge native engine.
 //!
-//! The Android Java layer talks to this crate through the same JNI symbols
-//! (`Java_com_veqxoo_liteforge_NativeEngine_*`) the C++ engine exported, and
-//! the same `EngineBridge` callbacks come back out. Everything between those
-//! two edges lives here: identity generation, mailbox providers, OTP polling,
+//! The Android Java layer talks to this crate through the
+//! `Java_com_veqxoo_liteforge_NativeEngine_*` JNI symbols and the
+//! `EngineBridge` callbacks. Everything between those two edges lives here:
+//! identity generation, mailbox providers, OTP polling, phone number pools,
 //! lane orchestration and accounting.
 
 pub mod engine;

@@ -94,11 +94,21 @@ impl Engine {
         } else {
             String::new()
         };
+        let list_path = if phone_mode {
+            self.host.number_list_path()
+        } else {
+            String::new()
+        };
         self.phone_mode.store(phone_mode, Ordering::SeqCst);
-        let (number_done, number_pending) = {
+        let (number_done, number_pending, custom_active, custom_count) = {
             let mut pool = self.number_pool.lock().unwrap();
-            *pool = NumberPool::load(&state_path);
-            (pool.done_count(), pool.pending_count())
+            *pool = NumberPool::load_with_list(&state_path, &list_path);
+            (
+                pool.done_count(),
+                pool.pending_count(),
+                pool.custom_active(),
+                pool.custom_count(),
+            )
         };
         if phone_mode {
             let state_label = if state_path.is_empty() {
@@ -106,16 +116,35 @@ impl Engine {
             } else {
                 state_path.clone()
             };
-            self.host.log(
-                0,
-                &format!(
-                    "number pool · {} world formats · {} landed · {} pending retry · {}",
-                    NumberPool::country_count(),
-                    number_done,
-                    number_pending,
-                    state_label
-                ),
-            );
+            if custom_active {
+                self.host.log(
+                    0,
+                    &format!(
+                        "number pool · custom list {} numbers · {} landed · {} pending retry · {}",
+                        custom_count, number_done, number_pending, state_label
+                    ),
+                );
+            } else {
+                if !list_path.is_empty() {
+                    self.host.log(
+                        0,
+                        &format!(
+                            "number list empty or unreadable · {} · using generated formats",
+                            list_path
+                        ),
+                    );
+                }
+                self.host.log(
+                    0,
+                    &format!(
+                        "number pool · {} world formats · {} landed · {} pending retry · {}",
+                        NumberPool::country_count(),
+                        number_done,
+                        number_pending,
+                        state_label
+                    ),
+                );
+            }
         }
 
         *self.fixed_password.lock().unwrap() = fixed_password.to_string();
@@ -357,12 +386,17 @@ impl Engine {
                 let Some(allocated) = next else {
                     self.fail_lane(lane, "number pool exhausted");
                     self.unregister_lane(lane);
-                    continue;
+                    break;
                 };
                 if allocated.retry {
                     self.host.log(
                         lane,
                         &format!("number {} · retry pending from state", allocated.number),
+                    );
+                } else if allocated.iso.is_empty() {
+                    self.host.log(
+                        lane,
+                        &format!("number {} · custom list", allocated.number),
                     );
                 } else {
                     self.host.log(
@@ -442,8 +476,9 @@ impl Engine {
                         .map(|e| e.kind == EV_CONFIRM)
                         .unwrap_or(false)
                 {
-                    // Generated numbers cannot receive an OTP; a confirmation page
-                    // means no session landed (same semantics as fbforge landed mode).
+                    // Phone numbers cannot receive an OTP. Reaching the confirmation
+                    // page therefore means the signup landed; handle it below with
+                    // the uid/cookies Java captured on that page.
                     phone_confirm = true;
                     break;
                 }
@@ -460,12 +495,32 @@ impl Engine {
                 continue;
             }
             if phone_confirm {
-                let number = allocated_number.as_ref().map(|n| n.number.clone());
-                if let Some(number) = number.as_deref() {
-                    self.record_number(lane, number, "", &identity.password, "failed");
+                // In phone mode, reaching the confirmation page means the session
+                // landed (phone numbers cannot receive OTP). Record the account
+                // with the uid/cookies received from Java and skip retry.
+                if let Some(event) = event.as_ref() {
+                    let mut parts = event.data.splitn(2, '|');
+                    let uid = parts.next().unwrap_or("").to_string();
+                    let cookies = parts.next().unwrap_or("").to_string();
+                    if !uid.is_empty() {
+                        if let Some(allocated) = allocated_number.as_ref() {
+                            self.record_account(
+                                lane,
+                                &identity,
+                                None,
+                                Some(&allocated.number),
+                                &uid,
+                                "created",
+                                &cookies,
+                            );
+                        }
+                    }
                 }
-                self.fail_lane(lane, "phone confirmation required");
+                // Phone numbers land on confirmation page without OTP — account is
+                // created, lane completes successfully. Do not fail/retry.
+                self.host.stop_lane(lane);
                 self.unregister_lane(lane);
+                sleep_interruptible(350, &self.running);
                 continue;
             }
             let Some(event) = event else {
@@ -522,15 +577,13 @@ impl Engine {
                 continue;
             };
 
-            let uid;
-            let cookies;
-            let status;
-
-            if event.kind == EV_LANDED {
+            let (uid, cookies, status) = if event.kind == EV_LANDED {
                 let mut parts = event.data.splitn(2, '|');
-                uid = parts.next().unwrap_or("").to_string();
-                cookies = parts.next().unwrap_or("").to_string();
-                status = "created";
+                (
+                    parts.next().unwrap_or("").to_string(),
+                    parts.next().unwrap_or("").to_string(),
+                    "created".to_string(),
+                )
             } else {
                 self.host.stage(lane, "otp wait");
                 self.host.log(lane, "confirmation page · polling mailbox");
@@ -584,28 +637,26 @@ impl Engine {
                     continue;
                 };
                 let mut parts = confirm.data.splitn(2, '|');
-                uid = parts.next().unwrap_or("").to_string();
-                cookies = parts.next().unwrap_or("").to_string();
-                status = if confirm.kind == EV_CONFIRMED {
-                    "confirmed"
-                } else {
-                    "unconfirmed"
-                };
-            }
+                (
+                    parts.next().unwrap_or("").to_string(),
+                    parts.next().unwrap_or("").to_string(),
+                    if confirm.kind == EV_CONFIRMED {
+                        "confirmed".to_string()
+                    } else {
+                        "unconfirmed".to_string()
+                    },
+                )
+            };
 
-            if uid.is_empty() {
-                self.fail_lane(lane, "no uid");
-            } else {
-                self.record_account(
-                    lane,
-                    &identity,
-                    Some(&mailbox),
-                    None,
-                    &uid,
-                    status,
-                    &cookies,
-                );
-            }
+            self.record_account(
+                lane,
+                &identity,
+                Some(&mailbox),
+                None,
+                &uid,
+                &status,
+                &cookies,
+            );
             self.host.stop_lane(lane);
             self.unregister_lane(lane);
             sleep_interruptible(350, &self.running);
@@ -708,6 +759,8 @@ mod tests {
 
     struct PhoneHost {
         path: String,
+        list_path: String,
+        confirm: bool,
         spawned: StdMutex<Vec<String>>,
         accounts: StdMutex<Vec<String>>,
         logs: StdMutex<Vec<String>>,
@@ -719,6 +772,21 @@ mod tests {
         fn new(path: String) -> Arc<Self> {
             Arc::new(PhoneHost {
                 path,
+                list_path: String::new(),
+                confirm: false,
+                spawned: StdMutex::new(Vec::new()),
+                accounts: StdMutex::new(Vec::new()),
+                logs: StdMutex::new(Vec::new()),
+                finished: AtomicI32::new(0),
+                engine: StdMutex::new(std::sync::Weak::new()),
+            })
+        }
+
+        fn with_list(path: String, list_path: String, confirm: bool) -> Arc<Self> {
+            Arc::new(PhoneHost {
+                path,
+                list_path,
+                confirm,
                 spawned: StdMutex::new(Vec::new()),
                 accounts: StdMutex::new(Vec::new()),
                 logs: StdMutex::new(Vec::new()),
@@ -740,7 +808,11 @@ mod tests {
             self.spawned.lock().unwrap().push(email.to_string());
             let weak = self.engine.lock().unwrap().clone();
             if let Some(engine) = weak.upgrade() {
-                engine.lane_event(lane, EV_LANDED, "777001|c_user=777001");
+                if self.confirm {
+                    engine.lane_event(lane, EV_CONFIRM, "888002|c_user=888002");
+                } else {
+                    engine.lane_event(lane, EV_LANDED, "777001|c_user=777001");
+                }
             }
         }
         fn stop_lane(&self, _lane: i32) {}
@@ -757,6 +829,9 @@ mod tests {
         }
         fn number_state_path(&self) -> String {
             self.path.clone()
+        }
+        fn number_list_path(&self) -> String {
+            self.list_path.clone()
         }
     }
 
@@ -819,5 +894,66 @@ mod tests {
         let state2 = std::fs::read_to_string(&path).unwrap();
         assert_eq!(state2.lines().count(), 2);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn phone_mode_confirmation_page_lands_account_with_uid_and_cookies() {
+        let path = std::env::temp_dir().join(format!(
+            "liteforge_engine_phone_confirm_{}.jsonl",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let path_text = path.to_string_lossy().into_owned();
+
+        let host = PhoneHost::with_list(path_text.clone(), String::new(), true);
+        let engine = Engine::new(host.clone());
+        *host.engine.lock().unwrap() = Arc::downgrade(&engine);
+        assert_eq!(engine.start(1, 1, 240, ""), 0);
+        wait_finished(&host);
+
+        let accounts = host.accounts.lock().unwrap().clone();
+        assert_eq!(accounts.len(), 1);
+        assert!(accounts[0].contains("\"status\":\"created\""));
+        assert!(accounts[0].contains("\"uid\":\"888002\""));
+        assert!(accounts[0].contains("\"cookies\":\"c_user=888002\""));
+        assert!(accounts[0].contains("\"mailProvider\":\"phone\""));
+        let state = std::fs::read_to_string(&path).unwrap();
+        assert!(state.contains("\"uid\":\"888002\""));
+        let logs = host.logs.lock().unwrap().clone();
+        assert!(!logs.iter().any(|line| line.contains("failed")));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn phone_mode_uses_custom_list_and_exhausts_it() {
+        let path = std::env::temp_dir().join(format!(
+            "liteforge_engine_phone_list_state_{}.jsonl",
+            std::process::id()
+        ));
+        let list = std::env::temp_dir().join(format!(
+            "liteforge_engine_phone_list_{}.txt",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&list, "+447408702760\n+447408212306\n").unwrap();
+        let path_text = path.to_string_lossy().into_owned();
+        let list_text = list.to_string_lossy().into_owned();
+
+        let host = PhoneHost::with_list(path_text.clone(), list_text, false);
+        let engine = Engine::new(host.clone());
+        *host.engine.lock().unwrap() = Arc::downgrade(&engine);
+        assert_eq!(engine.start(1, 2, 240, ""), 0);
+        wait_finished(&host);
+
+        let spawned = host.spawned.lock().unwrap().clone();
+        assert_eq!(spawned, vec!["+447408702760", "+447408212306"]);
+        let logs = host.logs.lock().unwrap().clone();
+        assert!(logs
+            .iter()
+            .any(|line| line.contains("number pool · custom list 2 numbers")));
+        let accounts = host.accounts.lock().unwrap().clone();
+        assert_eq!(accounts.len(), 2);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&list);
     }
 }

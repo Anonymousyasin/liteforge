@@ -1,23 +1,24 @@
 # LiteForge engine · Rust
 
-Complete Rust port of the native engine that used to live in
-`app/src/main/cpp/engine.cpp`. The Android Java layer keeps working
-unchanged: the crate exports the same JNI symbols
-(`Java_com_veqxoo_liteforge_NativeEngine_*`), loads as the same library name
-(`libliteforge.so`) and calls back into `EngineBridge` with the same methods.
+Native Rust engine for LiteForge (it replaces the old C++ engine). The Android
+Java layer talks to it through the same JNI symbols
+(`Java_com_veqxoo_liteforge_NativeEngine_*`), the same library name
+(`libliteforge.so`) and the same `EngineBridge` callbacks.
 
 ## What lives here
 
-| Module | Ported from | Responsibility |
-|---|---|---|
-| `engine.rs` | `workerLoop`, `waitEvent`, `recordAccount`, `stats` | run orchestration, lane events, accounting |
-| `mailbox.rs` | `createMailbox`, `pollCode`, domain parsing | disposable mailboxes and OTP polling |
-| `identity.rs` | `makeIdentity`, name pools | signup identity generation |
-| `text.rs` | `codeFromText`, `htmlToText`, `extractCode` | OTP extraction from mail payloads |
-| `json.rs` | `jsonValue`, `jsonStringField`, `jsonUnescape` | tiny JSON scanning helpers |
-| `rng.rs` | `rnd`, `randomLogin`, `randomPassword`, `randomTwofaSecret` | xorshift64* PRNG |
-| `host.rs` | `EnvGuard` callbacks | trait the JNI layer implements |
-| `jni_bridge.rs` | `JNI_OnLoad` + the five exports | Android glue |
+| Module | Responsibility |
+|---|---|
+| `engine.rs` | run orchestration, lane events, accounting |
+| `mailbox.rs` | grabmail.io disposable mailboxes and OTP polling |
+| `identity.rs` | signup identity generation |
+| `text.rs` | OTP extraction from mail payloads |
+| `json.rs` | tiny JSON scanning helpers |
+| `rng.rs` | xorshift64* PRNG |
+| `number_data.rs` | 245 libphonenumber country mobile patterns |
+| `number_pool.rs` | generated or custom-list phone numbers + `number_pool.jsonl` state |
+| `host.rs` | trait the JNI layer implements |
+| `jni_bridge.rs` | `JNI_OnLoad` + the five JNI exports |
 
 ## Mailbox providers
 
@@ -32,29 +33,55 @@ reads each new message via `/api/v1/message/{id}`. Reads are paced at 1100 ms
 globally to stay under grabmail's 60/min per-IP and 1/s per-address limits, and
 `mailProvider` is saved as `grabmail.io`. No other mail provider is used.
 
+## Phone number mode
+
+Phone mode replaces the mailbox with a phone number:
+
+- With no custom list path, every lane generates a format-valid mobile number
+  from one of the 245 country patterns in `number_data.rs`.
+- With a custom list path (`EngineBridge.numberListPath`, set from the Settings
+  number-list field), the engine reads one E.164 number per line (plain text,
+  e.g. `+447408702760`; comments/blank lines ignored). Non-empty lists are used
+  instead of generated numbers; an unreadable/empty file logs a warning and
+  falls back to generated formats.
+- Attempts are appended to `number_pool.jsonl` (`number`, `uid`, `pass`,
+  `status`, `ts`). A number with a non-empty `uid` (landed account) is skipped
+  on later runs; failed numbers (empty `uid`) are retried first. Reaching the
+  confirmation page in phone mode counts as landed because phone numbers cannot
+  receive the OTP, and the uid/cookies from Java are recorded.
+
 ## Build
+
+Run from the repository root:
 
 ```sh
 # host checks and unit tests (no Android toolchain needed)
-cargo test
-cargo clippy --all-targets
+cargo test --manifest-path engine-rs/Cargo.toml --locked
+cargo clippy --manifest-path engine-rs/Cargo.toml --all-targets --locked
 
-# Android library (needs rustup targets + cargo-ndk + NDK)
+# Android library (rustup targets + NDK clang)
 rustup target add aarch64-linux-android armv7-linux-androideabi
-cargo install cargo-ndk
-cargo ndk -t arm64-v8a -t armeabi-v7a -o app/src/main/jniLibs build --release
+NDK="$ANDROID_HOME/ndk/26.1.10909125/toolchains/llvm/prebuilt/linux-x86_64/bin"
+CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/aarch64-linux-android24-clang" \
+  cargo build --manifest-path engine-rs/Cargo.toml --release --locked --target aarch64-linux-android
+CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$NDK/armv7a-linux-androideabi24-clang" \
+  cargo build --manifest-path engine-rs/Cargo.toml --release --locked --target armv7-linux-androideabi
+mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
+cp engine-rs/target/aarch64-linux-android/release/libliteforge.so app/src/main/jniLibs/arm64-v8a/
+cp engine-rs/target/armv7-linux-androideabi/release/libliteforge.so app/src/main/jniLibs/armeabi-v7a/
 ```
 
-To actually ship it, replace the CMake block in `app/build.gradle` with the
-`jniLibs` output above and drop `externalNativeBuild { cmake { ... } }` (plus
-the `ndkVersion`/`cmake` arguments); the Java side needs no changes because
-the symbols and library name are identical. Keep the C++ tree until the Rust
-library is verified on device.
+`app/build.gradle` packages `app/src/main/jniLibs` directly (no CMake /
+`externalNativeBuild`); the GitHub build workflow compiles both ABIs into
+`jniLibs` before running `gradle assembleDebug`. Prebuilt `arm64-v8a` and
+`armeabi-v7a` libraries are committed so local Gradle builds work without a
+Rust toolchain.
 
 ## Notes
 
 - Every provider call goes through `Host::http`, which on Android is
-  `EngineBridge.http` (Java `HttpURLConnection`), exactly like the C++ engine.
-- `cargo test` covers JSON scanning, OTP extraction, identity ranges and
-  provider payload parsing; the JNI file compiles on the host too, so
-  `cargo check` verifies the whole crate without an NDK.
+  `EngineBridge.http` (Java `HttpURLConnection`).
+- `cargo test` covers JSON scanning, OTP extraction, identity ranges, number
+  pool generation and custom lists, engine phone-mode flows and provider
+  payload parsing; the JNI file compiles on the host too, so `cargo check`
+  verifies the whole crate without an NDK.

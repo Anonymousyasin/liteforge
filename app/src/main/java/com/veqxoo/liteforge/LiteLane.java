@@ -1198,7 +1198,7 @@ public final class LiteLane {
         stage("confirm page");
         NativeEngine.laneEvent(lane, EV_CONFIRM, readUid() + "|" + readCookies());
         log(EngineBridge.phoneMode()
-                ? "confirmation page reached · number cannot receive otp"
+                ? "confirmation page reached · number mode · landing account"
                 : "confirmation page reached · waiting for otp");
         state = S_CONFIRM_WAIT;
         schedule(250);

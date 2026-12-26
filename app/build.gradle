@@ -5,7 +5,6 @@ plugins {
 android {
     namespace 'com.veqxoo.liteforge'
     compileSdk 34
-    ndkVersion "26.1.10909125"
 
     defaultConfig {
         applicationId "com.veqxoo.liteforge"
@@ -24,13 +23,6 @@ android {
                 ?: System.getenv("SUPABASE_ANON_KEY") ?: ""
         buildConfigField "String", "SUPABASE_URL", "\"${supabaseUrl}\""
         buildConfigField "String", "SUPABASE_ANON_KEY", "\"${supabaseAnon}\""
-
-        externalNativeBuild {
-            cmake {
-                cppFlags "-std=c++17 -O3 -ffunction-sections -fdata-sections"
-                arguments "-DANDROID_STL=c++_shared"
-            }
-        }
     }
 
     buildTypes {
@@ -40,13 +32,6 @@ android {
         release {
             minifyEnabled false
             signingConfig signingConfigs.debug
-        }
-    }
-
-    externalNativeBuild {
-        cmake {
-            path "src/main/cpp/CMakeLists.txt"
-            version "3.22.1"
         }
     }
 

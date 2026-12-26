@@ -4,13 +4,11 @@ on:
   push:
     paths:
       - "engine-rs/**"
-      - "app/src/main/cpp/number_data.h"
       - "tools/gen_number_data.py"
       - ".github/workflows/engine-rs.yml"
   pull_request:
     paths:
       - "engine-rs/**"
-      - "app/src/main/cpp/number_data.h"
       - "tools/gen_number_data.py"
       - ".github/workflows/engine-rs.yml"
   workflow_dispatch:
@@ -32,7 +30,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -45,8 +43,10 @@ jobs:
       - name: Lint on host
         run: cargo clippy --manifest-path engine-rs/Cargo.toml --all-targets --locked
 
-      - name: Check Android target
-        run: cargo check --manifest-path engine-rs/Cargo.toml --target aarch64-linux-android --locked
+      - name: Check Android targets
+        run: |
+          cargo check --manifest-path engine-rs/Cargo.toml --target aarch64-linux-android --locked
+          cargo check --manifest-path engine-rs/Cargo.toml --target armv7-linux-androideabi --locked
 
   number-data:
     runs-on: ubuntu-latest
@@ -67,4 +67,4 @@ jobs:
             "https://raw.githubusercontent.com/google/libphonenumber/${LIBPHONENUMBER_COMMIT}/resources/PhoneNumberMetadata.xml" \
             -o "$RUNNER_TEMP/PhoneNumberMetadata.xml"
           python3 tools/gen_number_data.py "$RUNNER_TEMP/PhoneNumberMetadata.xml"
-          git diff --exit-code -- engine-rs/src/number_data.rs app/src/main/cpp/number_data.h
+          git diff --exit-code -- engine-rs/src/number_data.rs

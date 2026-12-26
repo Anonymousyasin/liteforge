@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the world phone-number format tables used by both engines.
+"""Generate the world phone-number format table used by the Rust engine.
 
 Usage:
     python3 tools/gen_number_data.py [PhoneNumberMetadata.xml] [countries.csv]
@@ -11,7 +11,6 @@ https://raw.githubusercontent.com/google/libphonenumber/9c0e0539bbf0d8e698305a98
 
 Outputs:
     engine-rs/src/number_data.rs
-    app/src/main/cpp/number_data.h
 
 The generator picks the mobile national pattern for every territory (falling
 back to fixed-line/general when mobile metadata is missing), compiles it to a
@@ -501,42 +500,12 @@ def write_rust(rows, output):
     output.write_text('\n'.join(lines), encoding='utf-8')
 
 
-def write_cpp(rows, output):
-    lines = [
-        '// Generated from Google libphonenumber PhoneNumberMetadata.xml.',
-        '// 245 territories, mobile patterns preferred (fixed-line fallback).',
-        '#pragma once',
-        '',
-        'struct NumberCountry {',
-        '    const char* iso;',
-        '    const char* name;',
-        '    const char* dial;',
-        '    const char* pattern;',
-        '    int length;',
-        '    const char* example;',
-        '};',
-        '',
-        'static const NumberCountry NUMBER_COUNTRIES[] = {',
-    ]
-    for row in rows:
-        lines.append(
-            '    {%s, %s, %s, %s, %d, %s},'
-            % (quote(row['iso']), quote(row['name']), quote(row['dial']),
-               quote(row['expr']), row['len'], quote(row['example']))
-        )
-    lines.append('};')
-    lines.append(f'static const int NUMBER_COUNTRY_COUNT = {len(rows)};')
-    lines.append('')
-    output.write_text('\n'.join(lines), encoding='utf-8')
-
-
 def main():
     root = Path(__file__).resolve().parent.parent
     metadata = Path(sys.argv[1]) if len(sys.argv) > 1 else root / 'PhoneNumberMetadata.xml'
     csv_path = Path(sys.argv[2]) if len(sys.argv) > 2 else root / 'countries.csv'
     rows = load_territories(metadata, csv_path)
     write_rust(rows, root / 'engine-rs/src/number_data.rs')
-    write_cpp(rows, root / 'app/src/main/cpp/number_data.h')
     total = sum(len(row['expr']) for row in rows)
     print(f'generated {len(rows)} territories ({total} pattern chars)')
 

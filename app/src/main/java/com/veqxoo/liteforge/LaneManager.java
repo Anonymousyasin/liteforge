@@ -96,7 +96,14 @@ public final class LaneManager implements LiteLane.Listener {
         prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         multiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE);
         running = false;
-        EngineBridge.configureNumbers(prefs.getBoolean("phoneMode", false), numberStatePath());
+        boolean phoneMode = prefs.getBoolean("phoneMode", false);
+        EngineBridge.configureNumbers(phoneMode, phoneMode ? numberStatePath() : "",
+                phoneMode ? numberListPath() : "");
+    }
+
+    private String numberListPath() {
+        if (prefs == null) return "";
+        return prefs.getString("numberListPath", "").trim();
     }
 
     private String numberStatePath() {
@@ -140,7 +147,8 @@ public final class LaneManager implements LiteLane.Listener {
         this.otp = safeOtp;
         this.password = password == null ? "" : password;
         boolean phoneMode = prefs.getBoolean("phoneMode", false);
-        EngineBridge.configureNumbers(phoneMode, phoneMode ? numberStatePath() : "");
+        EngineBridge.configureNumbers(phoneMode, phoneMode ? numberStatePath() : "",
+                phoneMode ? numberListPath() : "");
 
         stopAllLanes();
         emails.clear();
@@ -165,8 +173,11 @@ public final class LaneManager implements LiteLane.Listener {
                 .putInt("runOtp", safeOtp)
                 .putString("runPassword", this.password)
                 .apply();
+        String modeLabel = phoneMode
+                ? (numberListPath().isEmpty() ? "numbers" : "custom numbers")
+                : "mailbox";
         logLine(0, "run started · " + safeWorkers + " lane" + (safeWorkers == 1 ? "" : "s")
-                + " · target " + safeTarget + " · " + (phoneMode ? "numbers" : "mailbox")
+                + " · target " + safeTarget + " · " + modeLabel
                 + " · otp " + safeOtp
                 + "s · password " + (this.password.isEmpty() ? "random" : "custom"));
         if (!multiProfile && safeWorkers > 1) {

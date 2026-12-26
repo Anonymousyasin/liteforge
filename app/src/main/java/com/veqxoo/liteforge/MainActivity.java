@@ -35,7 +35,9 @@ import android.widget.ViewFlipper;
 
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileReader;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -88,6 +90,7 @@ public final class MainActivity extends Activity implements LaneManager.Listener
     private Button startBtn;
     private Button stopBtn;
     private CheckBox phoneModeCheck;
+    private EditText numberListPathInput;
     private TextView mailboxStatus;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -118,6 +121,13 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         }
     };
 
+    private final Runnable mailboxStatusTick = new Runnable() {
+        @Override
+        public void run() {
+            updateMailboxStatusNow(phoneModeCheck != null && phoneModeCheck.isChecked());
+        }
+    };
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -139,6 +149,7 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         targetInput.setText(String.valueOf(prefs.getInt("target", 10)));
         otpInput.setText(String.valueOf(prefs.getInt("otp", 240)));
         checkPathInput.setText(prefs.getString("checkPath", AccountSheet.file().getAbsolutePath()));
+        numberListPathInput.setText(prefs.getString("numberListPath", ""));
 
         startBtn.setOnClickListener(v -> startRun());
         stopBtn.setOnClickListener(v -> manager.stopRun());
@@ -155,6 +166,16 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         phoneModeCheck.setOnCheckedChangeListener((button, checked) -> {
             prefs.edit().putBoolean("phoneMode", checked).apply();
             updateMailboxStatus(checked);
+        });
+        numberListPathInput.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s) {
+                if (prefs != null) {
+                    prefs.edit().putString("numberListPath", s == null ? "" : s.toString().trim()).apply();
+                }
+                updateMailboxStatus(phoneModeCheck != null && phoneModeCheck.isChecked());
+            }
         });
         CheckBox pfpCheck = findViewById(R.id.pfpCheck);
         pfpCheck.setChecked(prefs.getBoolean("pfp", true));
@@ -224,12 +245,95 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         startBtn = findViewById(R.id.startBtn);
         stopBtn = findViewById(R.id.stopBtn);
         phoneModeCheck = findViewById(R.id.phoneModeCheck);
+        numberListPathInput = findViewById(R.id.numberListPathInput);
         mailboxStatus = findViewById(R.id.mailboxStatus);
     }
 
     private void updateMailboxStatus(boolean phoneMode) {
         if (mailboxStatus == null) return;
-        mailboxStatus.setText(phoneMode ? "generated numbers · 245 formats" : "grabmail.io");
+        handler.removeCallbacks(mailboxStatusTick);
+        if (!phoneMode) {
+            mailboxStatus.setText("grabmail.io");
+            return;
+        }
+        String listPath = numberListPathInput == null ? "" : numberListPathInput.getText().toString().trim();
+        if (listPath.isEmpty()) {
+            mailboxStatus.setText("generated numbers · 245 formats");
+            return;
+        }
+        mailboxStatus.setText("checking list…");
+        handler.postDelayed(mailboxStatusTick, 250);
+    }
+
+    private void updateMailboxStatusNow(boolean phoneMode) {
+        if (mailboxStatus == null) return;
+        if (!phoneMode) {
+            mailboxStatus.setText("grabmail.io");
+            return;
+        }
+        String listPath = numberListPathInput == null ? "" : numberListPathInput.getText().toString().trim();
+        if (listPath.isEmpty()) {
+            mailboxStatus.setText("generated numbers · 245 formats");
+            return;
+        }
+        int count = countCustomNumbers(listPath);
+        mailboxStatus.setText(count > 0
+                ? "custom list · " + count + " numbers"
+                : "list file empty or unreadable");
+    }
+
+    private static String normalizeNumberLine(String line) {
+        if (line == null) return null;
+        String text = line.trim();
+        if (text.startsWith("\uFEFF")) text = text.substring(1).trim();
+        if (text.isEmpty() || text.startsWith("#")) return null;
+        if (text.startsWith("{")) {
+            try {
+                text = new JSONObject(text).optString("number", "").trim();
+            } catch (Throwable ignored) {
+                return null;
+            }
+            if (text.isEmpty()) return null;
+        }
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '+' && i == 0) {
+                out.append('+');
+            } else if (c >= '0' && c <= '9') {
+                out.append(c);
+            } else if (Character.isWhitespace(c) || c == '-' || c == '(' || c == ')' || c == '\'') {
+                continue;
+            } else if (c == ',' || c == ';' || c == '#') {
+                break;
+            } else {
+                return null;
+            }
+        }
+        String digits = out.toString().replace("+", "");
+        if (digits.length() < 5 || digits.length() > 15) return null;
+        return "+" + digits;
+    }
+
+    private static int countCustomNumbers(String path) {
+        String trimmed = path == null ? "" : path.trim();
+        if (trimmed.length() >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+            trimmed = trimmed.substring(1, trimmed.length() - 1).trim();
+        }
+        if (trimmed.isEmpty()) return 0;
+        File file = new File(trimmed);
+        if (!file.isFile() || !file.canRead()) return 0;
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                String number = normalizeNumberLine(line);
+                if (number != null) seen.add(number);
+            }
+        } catch (Throwable ignored) {
+            return 0;
+        }
+        return seen.size();
     }
 
     private void bindTab(int id, int index) {
@@ -253,6 +357,17 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         int target = clamp(parseInt(targetInput, 10), 1, 9999999);
         int otp = clamp(parseInt(otpInput, 240), 30, 900);
         String fixedPassword = passwordInput.getText().toString().trim();
+        String numberListPath = numberListPathInput.getText().toString().trim();
+        if (phoneModeCheck != null && phoneModeCheck.isChecked() && !numberListPath.isEmpty()) {
+            int count = countCustomNumbers(numberListPath);
+            if (count == 0) {
+                toast("number list empty or unreadable · fix path or clear it");
+                handler.removeCallbacks(mailboxStatusTick);
+                updateMailboxStatusNow(true);
+                return;
+            }
+        }
+        prefs.edit().putString("numberListPath", numberListPath).apply();
 
         workersInput.setText(String.valueOf(workers));        targetInput.setText(String.valueOf(target));
         otpInput.setText(String.valueOf(otp));
@@ -297,6 +412,10 @@ public final class MainActivity extends Activity implements LaneManager.Listener
         if (phoneModeCheck != null) {
             phoneModeCheck.setEnabled(!active);
             phoneModeCheck.setAlpha(active ? 0.45f : 1f);
+        }
+        if (numberListPathInput != null) {
+            numberListPathInput.setEnabled(!active);
+            numberListPathInput.setAlpha(active ? 0.45f : 1f);
         }
     }
 
